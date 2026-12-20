@@ -1,0 +1,3141 @@
+name: build-apk
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate project
+        run: |
+          mkdir -p app/src/main/java/com/colq/bot/brain app/src/main/res/xml app/src/main/res/values app/src/main/assets/bot app/src/test/java/com/colq/bot/brain
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "colq-bot"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.colq.bot'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.colq.bot'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 1
+                  versionName '2.0'
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.debug
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+
+              testOptions {
+                  unitTests.all {
+                      testLogging {
+                          events "passed", "skipped", "failed"
+                          showStandardStreams = true
+                      }
+                  }
+              }
+          }
+
+          dependencies {
+              implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+              testImplementation 'junit:junit:4.13.2'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="@string/app_name"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating automation panel" />
+                  </service>
+
+                  <service
+                      android:name=".BotAccessibilityService"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/bot_accessibility_config" />
+                  </service>
+
+                  <provider
+                      android:name=".BootProvider"
+                      android:authorities="${applicationId}.colqbot.boot"
+                      android:exported="false"
+                      android:initOrder="1000" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/bot_accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:notificationTimeout="200"
+              android:canTakeScreenshot="true"
+              android:canPerformGestures="true"
+              android:description="Tự động chơi Cờ Liên Quân: chụp màn hình, chạm, kéo thả theo cấu hình." />
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">CoLQ Bot</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/assets/bot/config.json <<'EOF'
+          {
+            "capture": {"target_height": 1080, "poll_interval": 0.30, "settle": 0.35},
+            "regions": {
+              "gold": null,
+              "hp": null,
+              "shop": {"strip": null, "count": 5, "inset": 0.04},
+              "bench": {"strip": null, "count": 9, "inset": 0.03},
+              "board": {"box": null, "rows": 4, "cols": 7, "hex": true, "row_shift": 0.5},
+              "buttons": {"roll": null, "buy_xp": null, "sell": null},
+              "phase_roi": null
+            },
+            "detect": {
+              "unit_threshold": 0.75,
+              "phase_threshold": 0.80,
+              "occupancy_diff": 14.0,
+              "occupancy_std": 22.0,
+              "gold_ocr_threshold": 0.60,
+              "gold_ocr_margin": 0.05,
+              "identify_units": true,
+              "identify_board": false,
+              "bench_unit_threshold": 0.62,
+              "board_unit_threshold": 0.62
+            },
+            "strategy": {
+              "starting_level": 2,
+              "xp_per_round": 2,
+              "xp_cost": 4,
+              "xp_per_buy": 4,
+              "xp_to_level": {"2": 2, "3": 6, "4": 10, "5": 20, "6": 36, "7": 48, "8": 76},
+              "level_curve": [[1,3],[3,4],[5,5],[8,6],[12,7],[16,8],[20,9]],
+              "priority": {
+                "lubu":3,"nakroth":3,"violet":3,"murad":3,"florentino":3,"capheny":3,"maloch":3,"alice":3,"hayate":3,
+                "grakk":2,"aleister":2,"zill":2,"krixi":2,"yorn":2,"lauriel":2,"raz":2,"omen":2,"mina":2,
+                "kaine":2,"zata":2,"rouie":2,"yena":2,"quillen":2,"telannas":2,
+                "toro":1,"skud":1,"butterfly":1,"fennik":1,"slimz":1,"arthur":1,"taara":1,"zuka":1,
+                "diaochan":1,"peura":1,"thane":1,"ignis":1,"helen":1,"mganga":1,"natalya":1,"biron":1,
+                "veres":1,"baldum":1,"elandorr":1
+              },
+              "unit_costs": {
+                "toro":1,"skud":1,"butterfly":1,"fennik":1,"slimz":1,"arthur":1,"taara":1,"mganga":1,
+                "grakk":2,"aleister":2,"zill":2,"krixi":2,"yorn":2,"diaochan":2,"peura":2,"thane":2,
+                "ignis":2,"helen":2,"biron":2,"veres":2,"yena":2,"natalya":2,
+                "violet":3,"nakroth":3,"zuka":3,"lauriel":3,"omen":3,"mina":3,"kaine":3,"zata":3,
+                "rouie":3,"telannas":3,"quillen":3,"baldum":3,
+                "lubu":4,"murad":4,"hayate":4,"raz":4,"maloch":4,"alice":4,"capheny":4,"florentino":4,
+                "elandorr":5
+              },
+              "unit_roles": {
+                "toro":"tank","arthur":"tank","taara":"tank","grakk":"tank","thane":"tank","omen":"tank","mina":"tank","maloch":"tank","baldum":"tank",
+                "skud":"fighter","zuka":"fighter","biron":"fighter","veres":"fighter","yena":"fighter","lubu":"fighter","florentino":"fighter",
+                "butterfly":"assassin","zill":"assassin","nakroth":"assassin","kaine":"assassin","murad":"assassin","quillen":"assassin",
+                "mganga":"mage","krixi":"mage","aleister":"mage","diaochan":"mage","ignis":"mage","natalya":"mage","lauriel":"mage","raz":"mage","zata":"mage",
+                "fennik":"marksman","slimz":"marksman","yorn":"marksman","violet":"marksman","telannas":"marksman","hayate":"marksman","capheny":"marksman","elandorr":"marksman",
+                "peura":"support","helen":"support","alice":"support","rouie":"support"
+              },
+              "default_unit_cost": 2,
+              "buy_unknown": false,
+              "buy_duplicates": true,
+              "sell_enabled": true,
+              "auto_swap": false,
+              "all_in_hp": 35,
+              "stabilize_hp": 55,
+              "roll_after_round": 6,
+              "max_rolls_per_round": 8,
+              "roll_reserve": 10,
+              "dip_for_priority": true,
+              "interest_step": 10,
+              "interest_cap": 50,
+              "actions_per_tick": 3,
+              "auto_pick_orbs": false,
+              "buy_xp": true,
+              "auto_place": true,
+              "board_cap_follows_level": true,
+              "max_place_per_cycle": 3,
+              "drag_ms": 500
+            },
+            "runtime": {"max_minutes": 0, "log_level": "INFO"}
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/Config.kt <<'EOF'
+          package com.colq.bot
+
+          import android.content.Context
+          import android.graphics.PointF
+          import android.graphics.RectF
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.util.Locale
+
+          object Defaults {
+              val json: JSONObject by lazy {
+                  JSONObject(
+                      """
+                      {
+                        "paths": {"templates": "templates"},
+                        "capture": {"target_height": 1080, "poll_interval": 0.30, "settle": 0.35},
+                        "regions": {
+                          "gold": null, "hp": null,
+                          "shop": {"strip": null, "count": 5, "inset": 0.04},
+                          "bench": {"strip": null, "count": 9, "inset": 0.03},
+                          "board": {"box": null, "rows": 4, "cols": 7, "hex": true, "row_shift": 0.5},
+                          "buttons": {"roll": null, "buy_xp": null, "sell": null},
+                          "phase_roi": null
+                        },
+                        "detect": {
+                          "unit_threshold": 0.75, "phase_threshold": 0.80,
+                          "occupancy_diff": 14.0, "occupancy_std": 22.0,
+                          "gold_ocr_threshold": 0.60, "gold_ocr_margin": 0.05,
+                          "identify_units": true, "identify_board": false,
+                          "bench_unit_threshold": 0.62, "board_unit_threshold": 0.62
+                        },
+                        "strategy": {
+                          "starting_level": 2, "xp_per_round": 2, "xp_cost": 4, "xp_per_buy": 4,
+                          "xp_to_level": {"2": 2, "3": 6, "4": 10, "5": 20, "6": 36, "7": 48, "8": 76},
+                          "level_curve": [[1,3],[3,4],[5,5],[8,6],[12,7],[16,8],[20,9]],
+                          "priority": {}, "unit_costs": {}, "unit_roles": {},
+                          "default_unit_cost": 2, "buy_unknown": false, "buy_duplicates": true,
+                          "sell_enabled": true, "auto_swap": false,
+                          "all_in_hp": 35, "stabilize_hp": 55,
+                          "roll_after_round": 6, "max_rolls_per_round": 8, "roll_reserve": 10,
+                          "dip_for_priority": true, "interest_step": 10, "interest_cap": 50,
+                          "actions_per_tick": 3, "auto_pick_orbs": false,
+                          "buy_xp": true, "auto_place": true, "board_cap_follows_level": true,
+                          "max_place_per_cycle": 3, "drag_ms": 500
+                        },
+                        "runtime": {"max_minutes": 0, "log_level": "INFO"}
+                      }
+                      """.trimIndent()
+                  )
+              }
+
+              fun copy(obj: JSONObject): JSONObject = JSONObject(obj.toString())
+          }
+
+          fun mergeJson(base: JSONObject, over: JSONObject): JSONObject {
+              val out = Defaults.copy(base)
+              val it = over.keys()
+              while (it.hasNext()) {
+                  val k = it.next()
+                  val v = over.get(k)
+                  val b = out.opt(k)
+                  if (v is JSONObject && b is JSONObject) out.put(k, mergeJson(b, v)) else out.put(k, v)
+              }
+              return out
+          }
+
+          object Store {
+              private const val ASSET_ROOT = "bot"
+
+              fun dir(ctx: Context): File {
+                  val d = File(ctx.filesDir, "bot")
+                  if (!d.exists()) d.mkdirs()
+                  copyMissing(ctx, ASSET_ROOT, d)
+                  return d
+              }
+
+              private fun copyMissing(ctx: Context, assetPath: String, outFile: File) {
+                  val kids = try { ctx.assets.list(assetPath) } catch (_: Exception) { null }
+                  if (kids.isNullOrEmpty()) {
+                      if (!outFile.exists()) {
+                          outFile.parentFile?.mkdirs()
+                          runCatching {
+                              ctx.assets.open(assetPath).use { i -> outFile.outputStream().use { o -> i.copyTo(o) } }
+                          }
+                      }
+                      return
+                  }
+                  outFile.mkdirs()
+                  for (k in kids) copyMissing(ctx, "$assetPath/$k", File(outFile, k))
+              }
+
+              fun loadRoot(ctx: Context): JSONObject {
+                  val f = File(dir(ctx), "config.json")
+                  val user = if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrElse { JSONObject() } else JSONObject()
+                  return mergeJson(Defaults.json, user)
+              }
+
+              fun saveRoot(ctx: Context, root: JSONObject) {
+                  File(dir(ctx), "config.json").writeText(root.toString(2))
+              }
+
+              fun templatesDir(ctx: Context): File = File(dir(ctx), "templates")
+          }
+
+          class Config(val root: JSONObject) {
+              val strategy: JSONObject get() = root.optJSONObject("strategy") ?: JSONObject()
+              val capture: JSONObject get() = root.optJSONObject("capture") ?: JSONObject()
+              val detect: JSONObject get() = root.optJSONObject("detect") ?: JSONObject()
+              val regions: JSONObject get() = root.optJSONObject("regions") ?: JSONObject()
+              val runtime: JSONObject get() = root.optJSONObject("runtime") ?: JSONObject()
+
+              companion object {
+                  fun rect(obj: JSONObject?, key: String): RectF? {
+                      val a = obj?.optJSONArray(key) ?: return null
+                      if (a.length() < 4) return null
+                      val x = a.getDouble(0).toFloat()
+                      val y = a.getDouble(1).toFloat()
+                      return RectF(x, y, x + a.getDouble(2).toFloat(), y + a.getDouble(3).toFloat())
+                  }
+
+                  fun point(obj: JSONObject?, key: String): PointF? {
+                      val a = obj?.optJSONArray(key) ?: return null
+                      if (a.length() < 2) return null
+                      return PointF(a.getDouble(0).toFloat(), a.getDouble(1).toFloat())
+                  }
+
+                  fun putRect(obj: JSONObject, key: String, r: RectF) {
+                      obj.put(key, JSONArray().put(r3(r.left)).put(r3(r.top)).put(r3(r.width())).put(r3(r.height())))
+                  }
+
+                  fun putPoint(obj: JSONObject, key: String, p: PointF) {
+                      obj.put(key, JSONArray().put(r3(p.x)).put(r3(p.y)))
+                  }
+
+                  private fun r3(v: Float): Double = String.format(Locale.US, "%.3f", v).toDouble()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/Vision.kt <<'EOF'
+          package com.colq.bot
+
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.RectF
+          import java.io.File
+          import kotlin.math.abs
+          import kotlin.math.ceil
+          import kotlin.math.floor
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.roundToInt
+          import kotlin.math.sqrt
+
+          class GrayFrame(val w: Int, val h: Int, val px: IntArray) {
+
+              fun sub(r: RectF?): GrayFrame {
+                  if (r == null) return this
+                  val x0 = floor(r.left).toInt().coerceIn(0, w - 1)
+                  val y0 = floor(r.top).toInt().coerceIn(0, h - 1)
+                  val x1 = ceil(r.right).toInt().coerceIn(x0 + 1, w)
+                  val y1 = ceil(r.bottom).toInt().coerceIn(y0 + 1, h)
+                  val nw = x1 - x0
+                  val nh = y1 - y0
+                  val out = IntArray(nw * nh)
+                  for (y in 0 until nh) System.arraycopy(px, (y0 + y) * w + x0, out, y * nw, nw)
+                  return GrayFrame(nw, nh, out)
+              }
+
+              fun resize(nw: Int, nh: Int): GrayFrame {
+                  if (nw == w && nh == h) return this
+                  val out = IntArray(nw * nh)
+                  val xr = w.toFloat() / nw
+                  val yr = h.toFloat() / nh
+                  for (y in 0 until nh) {
+                      val sy0 = (y * yr).toInt()
+                      val sy1 = min(h, max(sy0 + 1, ((y + 1) * yr).toInt()))
+                      for (x in 0 until nw) {
+                          val sx0 = (x * xr).toInt()
+                          val sx1 = min(w, max(sx0 + 1, ((x + 1) * xr).toInt()))
+                          var sum = 0
+                          var cnt = 0
+                          for (yy in sy0 until sy1) {
+                              var i = yy * w + sx0
+                              for (xx in sx0 until sx1) { sum += px[i++]; cnt++ }
+                          }
+                          out[y * nw + x] = sum / cnt
+                      }
+                  }
+                  return GrayFrame(nw, nh, out)
+              }
+
+              fun toBitmap(): Bitmap {
+                  val arr = IntArray(w * h)
+                  for (i in arr.indices) {
+                      val v = px[i].coerceIn(0, 255)
+                      arr[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                  }
+                  return Bitmap.createBitmap(arr, w, h, Bitmap.Config.ARGB_8888)
+              }
+          }
+
+          data class Match(val score: Float, val x: Int, val y: Int, val w: Int, val h: Int) {
+              val cx: Float get() = x + w / 2f
+              val cy: Float get() = y + h / 2f
+          }
+
+          object Vision {
+              private const val COARSE = 48f
+              private const val REFINE_SPAN = 3
+
+              fun bitmapToGray(b: Bitmap): GrayFrame {
+                  val w = b.width
+                  val h = b.height
+                  val buf = IntArray(w * h)
+                  b.getPixels(buf, 0, w, 0, 0, w, h)
+                  val g = IntArray(w * h)
+                  for (i in buf.indices) {
+                      val c = buf[i]
+                      val r = (c shr 16) and 0xFF
+                      val gg = (c shr 8) and 0xFF
+                      val bb = c and 0xFF
+                      g[i] = (r * 299 + gg * 587 + bb * 114) / 1000
+                  }
+                  return GrayFrame(w, h, g)
+              }
+
+              fun loadGray(file: File): GrayFrame? {
+                  if (!file.exists()) return null
+                  val b = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+                  return bitmapToGray(b)
+              }
+
+              fun meanAbsDiff(a: GrayFrame, b: GrayFrame): Float {
+                  val n = min(a.px.size, b.px.size)
+                  if (n == 0) return 0f
+                  var s = 0L
+                  for (i in 0 until n) s += abs(a.px[i] - b.px[i])
+                  return s.toFloat() / n
+              }
+
+              fun std(a: GrayFrame): Float {
+                  val n = a.px.size
+                  if (n == 0) return 0f
+                  var s = 0.0
+                  for (v in a.px) s += v
+                  val mean = s / n
+                  var ss = 0.0
+                  for (v in a.px) { val d = v - mean; ss += d * d }
+                  return sqrt(ss / n).toFloat()
+              }
+
+              private class Ncc(val score: Float, val x: Int, val y: Int)
+
+              private fun nccBest(sub: GrayFrame, tpl: GrayFrame, x0: Int, y0: Int, x1: Int, y1: Int): Ncc? {
+                  if (tpl.w > sub.w || tpl.h > sub.h) return null
+                  val tw = tpl.w
+                  val th = tpl.h
+                  val area = tw * th
+                  var sumT = 0.0
+                  for (v in tpl.px) sumT += v
+                  val meanT = sumT / area
+                  var normT = 0.0
+                  for (v in tpl.px) { val d = v - meanT; normT += d * d }
+                  if (normT < 1e-4 * area) return null
+                  val xa = x0.coerceIn(0, sub.w - tw)
+                  val xb = x1.coerceIn(xa, sub.w - tw)
+                  val ya = y0.coerceIn(0, sub.h - th)
+                  val yb = y1.coerceIn(ya, sub.h - th)
+                  var best = -2.0
+                  var bx = xa
+                  var by = ya
+                  for (yy in ya..yb) {
+                      for (xx in xa..xb) {
+                          var sum = 0.0
+                          var sumsq = 0.0
+                          var dot = 0.0
+                          var ti = 0
+                          for (ty in 0 until th) {
+                              var si = (yy + ty) * sub.w + xx
+                              for (tx in 0 until tw) {
+                                  val sv = sub.px[si++].toDouble()
+                                  val tv = tpl.px[ti++].toDouble()
+                                  sum += sv
+                                  sumsq += sv * sv
+                                  dot += sv * tv
+                              }
+                          }
+                          val varS = sumsq - sum * sum / area
+                          if (varS <= 1e-6) continue
+                          val num = dot - meanT * sum
+                          val score = num / sqrt(varS * normT)
+                          if (score > best) { best = score; bx = xx; by = yy }
+                      }
+                  }
+                  return Ncc(best.toFloat(), bx, by)
+              }
+
+              fun match(frame: GrayFrame, tpl: GrayFrame, region: RectF?, threshold: Float): Match? {
+                  val sub = if (region != null) frame.sub(region) else frame
+                  if (sub.w < 4 || sub.h < 4 || tpl.w > sub.w || tpl.h > sub.h) return null
+                  val rx = if (region != null) floor(region.left).toInt().coerceIn(0, frame.w - 1) else 0
+                  val ry = if (region != null) floor(region.top).toInt().coerceIn(0, frame.h - 1) else 0
+
+                  val maxDim = max(tpl.w, tpl.h)
+                  val f = min(1f, COARSE / maxDim)
+                  val cw = max(4, (tpl.w * f).roundToInt())
+                  val ch = max(4, (tpl.h * f).roundToInt())
+                  val sw = max(cw, (sub.w * cw.toFloat() / tpl.w).roundToInt())
+                  val sh = max(ch, (sub.h * ch.toFloat() / tpl.h).roundToInt())
+                  val cTpl = tpl.resize(cw, ch)
+                  val cSub = sub.resize(sw, sh)
+                  val coarse = nccBest(cSub, cTpl, 0, 0, sw - cw, sh - ch) ?: return null
+                  if (coarse.score < threshold - 0.20f) return null
+
+                  val f2 = f * 2f
+                  val fw = max(4, (tpl.w * f2).roundToInt())
+                  val fh = max(4, (tpl.h * f2).roundToInt())
+                  val fsw = max(fw, (sub.w * fw.toFloat() / tpl.w).roundToInt())
+                  val fsh = max(fh, (sub.h * fh.toFloat() / tpl.h).roundToInt())
+                  val fTpl = tpl.resize(fw, fh)
+                  val fSub = sub.resize(fsw, fsh)
+                  val cx = (coarse.x * (fw.toFloat() / cw)).roundToInt()
+                  val cy = (coarse.y * (fh.toFloat() / ch)).roundToInt()
+                  val fine = nccBest(fSub, fTpl, cx - REFINE_SPAN, cy - REFINE_SPAN, cx + REFINE_SPAN, cy + REFINE_SPAN)
+
+                  var bestScore = coarse.score
+                  var fx = coarse.x * (tpl.w / cw.toFloat())
+                  var fy = coarse.y * (tpl.h / ch.toFloat())
+                  if (fine != null && fine.score > bestScore) {
+                      bestScore = fine.score
+                      fx = fine.x * (tpl.w / fw.toFloat())
+                      fy = fine.y * (tpl.h / fh.toFloat())
+                  }
+                  if (bestScore < threshold) return null
+                  return Match(
+                      bestScore,
+                      (rx + fx).roundToInt().coerceIn(0, frame.w - 1),
+                      (ry + fy).roundToInt().coerceIn(0, frame.h - 1),
+                      tpl.w, tpl.h
+                  )
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/DigitOCR.kt <<'EOF'
+          package com.colq.bot
+
+          import android.graphics.RectF
+          import java.io.File
+          import kotlin.math.max
+          import kotlin.math.sqrt
+
+          class DigitOCR(
+              private val templates: List<Pair<Char, FloatArray>>,
+              private val threshold: Float = 0.60f,
+              private val margin: Float = 0.05f
+          ) {
+              data class Seg(val x: Int, val gray: GrayFrame)
+
+              companion object {
+                  const val GW = 20
+                  const val GH = 28
+
+                  fun load(dir: File, threshold: Float, margin: Float): DigitOCR? {
+                      val list = ArrayList<Pair<Char, FloatArray>>()
+                      for (d in '0'..'9') {
+                          val g = Vision.loadGray(File(dir, "$d.png")) ?: continue
+                          list.add(d to norm(g.resize(GW, GH)))
+                      }
+                      if (list.isEmpty()) return null
+                      return DigitOCR(list, threshold, margin)
+                  }
+
+                  fun norm(g: GrayFrame): FloatArray {
+                      require(g.w == GW && g.h == GH)
+                      val f = FloatArray(GW * GH)
+                      var mean = 0f
+                      for (i in f.indices) { f[i] = g.px[i] / 255f; mean += f[i] }
+                      mean /= f.size
+                      var n = 0f
+                      for (i in f.indices) { f[i] -= mean; n += f[i] * f[i] }
+                      n = sqrt(n) + 1e-6f
+                      for (i in f.indices) f[i] /= n
+                      return f
+                  }
+
+                  private fun otsu(hist: IntArray, total: Int): Int {
+                      var sum = 0.0
+                      for (i in 0..255) sum += i.toDouble() * hist[i]
+                      var sumB = 0.0
+                      var wB = 0
+                      var best = -1.0
+                      var bestT = 128
+                      for (t in 0..255) {
+                          wB += hist[t]
+                          if (wB == 0) continue
+                          val wF = total - wB
+                          if (wF == 0) break
+                          sumB += t.toDouble() * hist[t]
+                          val mB = sumB / wB
+                          val mF = (sum - sumB) / wF
+                          val between = wB.toDouble() * wF * (mB - mF) * (mB - mF)
+                          if (between > best) { best = between; bestT = t }
+                      }
+                      return bestT
+                  }
+
+                  fun binarize(g: GrayFrame): IntArray {
+                      val w = g.w
+                      val h = g.h
+                      val blur = IntArray(g.px.size)
+                      for (y in 0 until h) for (x in 0 until w) {
+                          var s = 0
+                          var c = 0
+                          for (dy in -1..1) for (dx in -1..1) {
+                              val yy = y + dy
+                              val xx = x + dx
+                              if (yy in 0 until h && xx in 0 until w) { s += g.px[yy * w + xx]; c++ }
+                          }
+                          blur[y * w + x] = s / c
+                      }
+                      val hist = IntArray(256)
+                      for (v in blur) hist[v]++
+                      val t = otsu(hist, blur.size)
+                      val out = IntArray(blur.size)
+                      var white = 0
+                      for (i in out.indices) {
+                          out[i] = if (blur[i] > t) 255 else 0
+                          if (out[i] == 255) white++
+                      }
+                      if (white > out.size / 2) for (i in out.indices) out[i] = 255 - out[i]
+                      return out
+                  }
+
+                  fun segments(roi: GrayFrame): List<Seg> {
+                      val w = roi.w
+                      val h = roi.h
+                      if (w < 4 || h < 4) return emptyList()
+                      val mask = binarize(roi)
+                      val seen = BooleanArray(mask.size)
+                      val stack = IntArray(mask.size)
+                      val out = ArrayList<Seg>()
+                      for (start in mask.indices) {
+                          if (mask[start] == 0 || seen[start]) continue
+                          var sp = 0
+                          stack[sp++] = start
+                          seen[start] = true
+                          var minX = w; var maxX = 0; var minY = h; var maxY = 0
+                          var area = 0
+                          while (sp > 0) {
+                              val idx = stack[--sp]
+                              val x = idx % w
+                              val y = idx / w
+                              area++
+                              if (x < minX) minX = x
+                              if (x > maxX) maxX = x
+                              if (y < minY) minY = y
+                              if (y > maxY) maxY = y
+                              for (dy in -1..1) for (dx in -1..1) {
+                                  if (dx == 0 && dy == 0) continue
+                                  val yy = y + dy
+                                  val xx = x + dx
+                                  if (yy !in 0 until h || xx !in 0 until w) continue
+                                  val ni = yy * w + xx
+                                  if (mask[ni] != 0 && !seen[ni]) { seen[ni] = true; stack[sp++] = ni }
+                              }
+                          }
+                          val bw = maxX - minX + 1
+                          val bh = maxY - minY + 1
+                          if (bh < h * 0.25) continue
+                          if (bh > h * 0.98 && bw > w * 0.9) continue
+                          if (bw > bh * 1.6) continue
+                          if (area < 0.01 * h * h) continue
+                          val glyph = IntArray(bw * bh)
+                          for (yy in 0 until bh) for (xx in 0 until bw) {
+                              glyph[yy * bw + xx] = mask[(minY + yy) * w + (minX + xx)]
+                          }
+                          out.add(Seg(minX, GrayFrame(bw, bh, glyph)))
+                      }
+                      out.sortBy { it.x }
+                      return out
+                  }
+              }
+
+              fun read(frame: GrayFrame, region: RectF?): Int? {
+                  val roi = if (region != null) frame.sub(region) else frame
+                  val segs = segments(roi)
+                  if (segs.isEmpty()) return null
+                  val sb = StringBuilder()
+                  for (seg in segs) {
+                      val v = norm(seg.gray.resize(GW, GH))
+                      var bestS = -2f
+                      var secondS = -2f
+                      var bestD = ' '
+                      for ((d, t) in templates) {
+                          var dot = 0f
+                          for (i in v.indices) dot += v[i] * t[i]
+                          if (dot > bestS) { secondS = bestS; bestS = dot; bestD = d }
+                          else if (dot > secondS) secondS = dot
+                      }
+                      if (bestS >= threshold && (bestS - secondS) >= margin) sb.append(bestD)
+                  }
+                  return if (sb.isEmpty()) null else sb.toString().toIntOrNull()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/Game.kt <<'EOF'
+          package com.colq.bot
+
+          import android.graphics.PointF
+          import android.graphics.RectF
+          import org.json.JSONObject
+          import java.io.File
+
+          object Layout {
+              fun divideStrip(strip: RectF, count: Int, inset: Float): List<RectF> {
+                  val n = maxOf(1, count)
+                  val cw = strip.width() / n
+                  val out = ArrayList<RectF>(n)
+                  for (i in 0 until n) {
+                      val px = cw * inset
+                      val py = strip.height() * inset * 0.5f
+                      out.add(
+                          RectF(
+                              strip.left + i * cw + px,
+                              strip.top + py,
+                              strip.left + (i + 1) * cw - px,
+                              strip.bottom - py
+                          )
+                      )
+                  }
+                  return out
+              }
+
+              fun boardLayout(root: JSONObject): Pair<List<PointF>, List<RectF>> {
+                  val none = emptyList<PointF>() to emptyList<RectF>()
+                  val b = root.optJSONObject("regions")?.optJSONObject("board") ?: return none
+                  val arr = b.optJSONArray("box") ?: return none
+                  if (arr.length() < 4) return none
+
+                  val x = arr.getDouble(0).toFloat()
+                  val y = arr.getDouble(1).toFloat()
+                  val w = arr.getDouble(2).toFloat()
+                  val h = arr.getDouble(3).toFloat()
+                  val rows = maxOf(1, b.optInt("rows", 4))
+                  val cols = maxOf(1, b.optInt("cols", 7))
+                  val hex = b.optBoolean("hex", true)
+                  val shift = b.optDouble("row_shift", 0.5).toFloat()
+
+                  val cw = w / cols
+                  val ch = h / rows
+                  val centers = ArrayList<PointF>()
+                  val rects = ArrayList<RectF>()
+
+                  for (r in 0 until rows) {
+                      val off = if (hex && r % 2 == 1) shift * cw else 0f
+                      for (c in 0 until cols) {
+                          val cx = (x + (c + 0.5f) * cw + off)
+                              .coerceIn(x + cw * 0.3f, x + w - cw * 0.3f)
+                          val cy = y + (r + 0.5f) * ch
+                          centers.add(PointF(cx, cy))
+                          val rw = cw * 0.72f
+                          val rh = ch * 0.72f
+                          rects.add(RectF(cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2))
+                      }
+                  }
+                  return centers to rects
+              }
+          }
+
+          data class ShopCard(val index: Int, val unit: String?, val score: Float)
+
+          class Snapshot {
+              var phase: String = "unknown"
+              var gold: Int? = null
+              var hp: Int? = null
+              val shop = ArrayList<ShopCard>()
+              val benchOccupied = ArrayList<Boolean>()
+              val boardOccupied = ArrayList<Boolean>()
+              val benchUnit = ArrayList<String?>()
+              val boardUnit = ArrayList<String?>()
+          }
+
+          class Game(val cfg: Config, templatesDir: File) {
+              val goldRect: RectF? = Config.rect(cfg.regions, "gold")
+              val hpRect: RectF? = Config.rect(cfg.regions, "hp")
+              val boardBox: RectF? = Config.rect(cfg.regions.optJSONObject("board"), "box")
+
+              val shopRects: List<RectF>
+              val benchRects: List<RectF>
+              val boardCenters: List<PointF>
+              val boardCellRects: List<RectF>
+
+              val rollPt: PointF? = Config.point(cfg.regions.optJSONObject("buttons"), "roll")
+              val buyXpPt: PointF? = Config.point(cfg.regions.optJSONObject("buttons"), "buy_xp")
+              val sellPt: PointF? = Config.point(cfg.regions.optJSONObject("buttons"), "sell")
+              val phaseRoi: RectF? = Config.rect(cfg.regions, "phase_roi")
+
+              private val unitTpls = LinkedHashMap<String, GrayFrame>()
+              private val prepTpl: GrayFrame?
+              private val combatTpl: GrayFrame?
+              private val benchRefs: List<GrayFrame?>
+              private val boardRefs: List<GrayFrame?>
+              private val orbTpl: GrayFrame?
+              private val ocr: DigitOCR?
+
+              private val unitTh = cfg.detect.optDouble("unit_threshold", 0.75).toFloat()
+              private val phaseTh = cfg.detect.optDouble("phase_threshold", 0.80).toFloat()
+              private val occDiff = cfg.detect.optDouble("occupancy_diff", 14.0).toFloat()
+              private val occStd = cfg.detect.optDouble("occupancy_std", 22.0).toFloat()
+
+              private val identifyUnits = cfg.detect.optBoolean("identify_units", true)
+              private val identifyBoard = cfg.detect.optBoolean("identify_board", false)
+              private val benchUnitTh = cfg.detect.optDouble("bench_unit_threshold", 0.62).toFloat()
+              private val boardUnitTh = cfg.detect.optDouble("board_unit_threshold", 0.62).toFloat()
+
+              val unitCount: Int get() = unitTpls.size
+              val hasOcr: Boolean get() = ocr != null
+
+              init {
+                  val shop = cfg.regions.optJSONObject("shop")
+                  val shopStrip = Config.rect(shop, "strip")
+                  shopRects = if (shopStrip != null) Layout.divideStrip(
+                      shopStrip,
+                      shop?.optInt("count", 5) ?: 5,
+                      (shop?.optDouble("inset", 0.04) ?: 0.04).toFloat()
+                  ) else emptyList()
+
+                  val bench = cfg.regions.optJSONObject("bench")
+                  val benchStrip = Config.rect(bench, "strip")
+                  benchRects = if (benchStrip != null) Layout.divideStrip(
+                      benchStrip,
+                      bench?.optInt("count", 9) ?: 9,
+                      (bench?.optDouble("inset", 0.03) ?: 0.03).toFloat()
+                  ) else emptyList()
+
+                  val bl = Layout.boardLayout(cfg.root)
+                  boardCenters = bl.first
+                  boardCellRects = bl.second
+
+                  val unitsDir = File(templatesDir, "units")
+                  unitsDir.listFiles()
+                      ?.filter { it.isFile && it.extension.lowercase() == "png" }
+                      ?.sortedBy { it.name }
+                      ?.forEach { f ->
+                          Vision.loadGray(f)?.let { unitTpls[f.nameWithoutExtension] = it }
+                      }
+
+                  prepTpl = Vision.loadGray(File(templatesDir, "phase/prep.png"))
+                  combatTpl = Vision.loadGray(File(templatesDir, "phase/combat.png"))
+                  orbTpl = Vision.loadGray(File(templatesDir, "orbs/orb.png"))
+
+                  val refs = File(templatesDir, "refs")
+                  benchRefs = benchRects.indices.map { Vision.loadGray(File(refs, "bench_$it.png")) }
+                  boardRefs = boardCellRects.indices.map { Vision.loadGray(File(refs, "board_$it.png")) }
+
+                  ocr = DigitOCR.load(
+                      File(templatesDir, "digits"),
+                      cfg.detect.optDouble("gold_ocr_threshold", 0.60).toFloat(),
+                      cfg.detect.optDouble("gold_ocr_margin", 0.05).toFloat()
+                  )
+              }
+
+              fun analyze(gray: GrayFrame, withShop: Boolean): Snapshot {
+                  val snap = Snapshot()
+                  snap.phase = detectPhase(gray)
+
+                  if (snap.phase == "prep") {
+                      snap.gold = readGold(gray)
+                      snap.hp = readHp(gray)
+                      if (withShop) snap.shop.addAll(readShop(gray))
+                  }
+
+                  for ((i, r) in benchRects.withIndex()) {
+                      val occ = occupied(gray, r, benchRefs.getOrNull(i))
+                      snap.benchOccupied.add(occ)
+                      snap.benchUnit.add(
+                          if (occ && identifyUnits) identifyUnit(gray, r, benchUnitTh) else null
+                      )
+                  }
+                  for ((i, r) in boardCellRects.withIndex()) {
+                      val occ = occupied(gray, r, boardRefs.getOrNull(i))
+                      snap.boardOccupied.add(occ)
+                      snap.boardUnit.add(
+                          if (occ && identifyUnits && identifyBoard) identifyUnit(gray, r, boardUnitTh)
+                          else null
+                      )
+                  }
+                  return snap
+              }
+
+              fun readGold(gray: GrayFrame): Int? =
+                  if (ocr != null && goldRect != null) ocr.read(gray, goldRect) else null
+
+              fun readHp(gray: GrayFrame): Int? =
+                  if (ocr != null && hpRect != null) ocr.read(gray, hpRect) else null
+
+              fun findOrb(gray: GrayFrame): Match? {
+                  val tpl = orbTpl ?: return null
+                  val roi = boardBox ?: return null
+                  return Vision.match(gray, tpl, roi, 0.72f)
+              }
+
+              private fun detectPhase(gray: GrayFrame): String {
+                  val prep = prepTpl?.let { Vision.match(gray, it, phaseRoi, phaseTh) }
+                  val combat = combatTpl?.let { Vision.match(gray, it, phaseRoi, phaseTh) }
+                  if (prep != null && combat == null) return "prep"
+                  if (combat != null && prep == null) return "combat"
+                  if (prep != null && combat != null) return if (prep.score >= combat.score) "prep" else "combat"
+
+                  if (goldRect != null && ocr != null) {
+                      val gold = ocr.read(gray, goldRect)
+                      if (gold != null && anyShopCard(gray)) return "prep"
+                  }
+                  return "unknown"
+              }
+
+              private fun anyShopCard(gray: GrayFrame): Boolean {
+                  for (r in shopRects) {
+                      for (tpl in unitTpls.values) {
+                          if (Vision.match(gray, tpl, r, unitTh) != null) return true
+                      }
+                  }
+                  return false
+              }
+
+              fun readShop(gray: GrayFrame): List<ShopCard> {
+                  val out = ArrayList<ShopCard>()
+                  for ((i, r) in shopRects.withIndex()) {
+                      var best = 0f
+                      var name: String? = null
+                      for ((uname, tpl) in unitTpls) {
+                          val m = Vision.match(gray, tpl, r, 0f) ?: continue
+                          if (m.score > best) {
+                              best = m.score
+                              name = uname
+                          }
+                      }
+                      if (best < unitTh) {
+                          best = 0f
+                          name = null
+                      }
+                      out.add(ShopCard(i, name, best))
+                  }
+                  return out
+              }
+
+              private fun identifyUnit(gray: GrayFrame, r: RectF, th: Float): String? {
+                  var best = 0f
+                  var name: String? = null
+                  for ((uname, tpl) in unitTpls) {
+                      val m = Vision.match(gray, tpl, r, 0f) ?: continue
+                      if (m.score > best) {
+                          best = m.score
+                          name = uname
+                      }
+                  }
+                  return if (best >= th) name else null
+              }
+
+              private fun occupied(gray: GrayFrame, r: RectF, ref: GrayFrame?): Boolean {
+                  val c = gray.sub(r)
+                  if (ref != null) {
+                      val rr = if (ref.w == c.w && ref.h == c.h) ref else ref.resize(c.w, c.h)
+                      return Vision.meanAbsDiff(c, rr) > occDiff
+                  }
+                  return Vision.std(c) > occStd
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/brain/Brain.kt <<'EOF'
+          package com.colq.bot.brain
+
+          import kotlin.math.abs
+          import kotlin.math.min
+
+          enum class Role { TANK, FIGHTER, ASSASSIN, MAGE, MARKSMAN, SUPPORT, UNKNOWN }
+          enum class Side { BENCH, BOARD }
+
+          data class Cell(val unit: String?, val occupied: Boolean)
+
+          data class GameState(
+              val round: Int,
+              val level: Int,
+              val xp: Int,
+              val gold: Int,
+              val hp: Int?,
+              val shop: List<String?>,
+              val bench: List<Cell>,
+              val board: List<Cell>,
+              val rollsThisRound: Int = 0
+          )
+
+          sealed class BotAction {
+              data class Buy(val slot: Int, val unit: String, val cost: Int) : BotAction()
+              data class Sell(val side: Side, val index: Int, val unit: String?) : BotAction()
+              object BuyXp : BotAction()
+              object Roll : BotAction()
+              data class Place(val benchIndex: Int, val cellIndex: Int, val unit: String?) : BotAction()
+          }
+
+          data class LevelRule(val round: Int, val level: Int)
+
+          data class BrainConfig(
+              val startingLevel: Int = 2,
+              val xpCost: Int = 4,
+              val xpPerBuy: Int = 4,
+              val xpPerRound: Int = 2,
+              val xpToLevel: Map<Int, Int> = mapOf(2 to 2, 3 to 6, 4 to 10, 5 to 20, 6 to 36, 7 to 48, 8 to 76),
+              val levelCurve: List<LevelRule> = listOf(
+                  LevelRule(1, 3), LevelRule(3, 4), LevelRule(5, 5),
+                  LevelRule(8, 6), LevelRule(12, 7), LevelRule(16, 8), LevelRule(20, 9)
+              ),
+              val interestStep: Int = 10,
+              val interestCap: Int = 50,
+              val buyXp: Boolean = true,
+              val rollAfterRound: Int = 6,
+              val maxRollsPerRound: Int = 8,
+              val rollMinReserve: Int = 10,
+              val buyDuplicates: Boolean = true,
+              val buyUnknown: Boolean = false,
+              val sellEnabled: Boolean = true,
+              val autoPlace: Boolean = true,
+              val autoSwap: Boolean = false,
+              val boardCapFollowsLevel: Boolean = true,
+              val boardRows: Int = 4,
+              val boardCols: Int = 7,
+              val allInHp: Int = 35,
+              val stabilizeHp: Int = 55,
+              val dipForPriority: Boolean = true
+          )
+
+          data class UnitMeta(val name: String, val cost: Int, val role: Role, val priority: Int)
+
+          data class Meta(
+              val units: Map<String, UnitMeta>,
+              val defaultCost: Int = 2,
+              val defaultRole: Role = Role.UNKNOWN,
+              val defaultPriority: Int = 0
+          ) {
+              fun cost(name: String): Int = units[name]?.cost ?: defaultCost
+              fun role(name: String): Role = units[name]?.role ?: defaultRole
+              fun priority(name: String): Int = units[name]?.priority ?: defaultPriority
+          }
+
+          class Brain(val cfg: BrainConfig, private val meta: Meta) {
+
+              val maxLevel: Int = (cfg.xpToLevel.keys.maxOrNull() ?: 8) + 1
+
+              fun nextAction(s: GameState): BotAction? {
+                  val wanted = wantedShop(s)
+                  val benchFree = s.bench.count { !it.occupied }
+
+                  if (cfg.autoPlace) placeAction(s)?.let { return it }
+
+                  if (benchFree > 0) {
+                      for (c in wanted) {
+                          if (canAfford(s, c.cost, c.priority)) {
+                              return BotAction.Buy(c.slot, c.unit, c.cost)
+                          }
+                      }
+                  }
+
+                  if (cfg.sellEnabled && benchFree == 0 && wanted.isNotEmpty()) {
+                      val sell = sellCandidate(s)
+                      if (sell != null) {
+                          val refund = sell.unit?.let { meta.cost(it) } ?: 0
+                          val afterSell = s.copy(gold = s.gold + refund)
+                          val useful = wanted.any { canAfford(afterSell, it.cost, it.priority) }
+                          if (useful) return sell
+                      }
+                  }
+
+                  if (cfg.autoSwap) swapAction(s)?.let { return it }
+
+                  if (cfg.buyXp && s.level < desiredLevel(s) && canAfford(s, cfg.xpCost, 0)) {
+                      return BotAction.BuyXp
+                  }
+
+                  val shopBlocked = wanted.isNotEmpty() && benchFree == 0
+                  if (!shopBlocked && shouldRoll(s)) return BotAction.Roll
+
+                  return null
+              }
+
+              fun addXp(level: Int, xp: Int, gain: Int): Pair<Int, Int> {
+                  var l = level
+                  var x = xp + gain
+                  while (l < maxLevel) {
+                      val req = cfg.xpToLevel[l] ?: break
+                      if (x < req) break
+                      x -= req
+                      l++
+                  }
+                  return l to x
+              }
+
+              fun desiredLevel(s: GameState): Int {
+                  var lvl = cfg.startingLevel
+                  for (rule in cfg.levelCurve.sortedBy { it.round }) {
+                      if (s.round >= rule.round) lvl = maxOf(lvl, rule.level)
+                  }
+                  val hp = s.hp
+                  if (hp != null && hp <= cfg.allInHp) lvl += 1
+                  return lvl.coerceAtMost(maxLevel)
+              }
+
+              private data class BuyCandidate(
+                  val slot: Int,
+                  val unit: String,
+                  val cost: Int,
+                  val priority: Int,
+                  val dup: Boolean
+              )
+
+              private fun wantedShop(s: GameState): List<BuyCandidate> {
+                  val out = ArrayList<BuyCandidate>()
+                  for ((i, name) in s.shop.withIndex()) {
+                      if (name == null) continue
+                      val inMeta = meta.units.containsKey(name)
+                      val pr = meta.priority(name)
+                      val dup = copies(s, name) >= 2
+                      val wanted = pr > 0 || (cfg.buyDuplicates && dup) || (!inMeta && cfg.buyUnknown)
+                      if (!wanted) continue
+                      val cost = meta.cost(name)
+                      if (cost <= 0) continue
+                      out.add(BuyCandidate(i, name, cost, pr, dup))
+                  }
+                  out.sortWith(
+                      compareByDescending<BuyCandidate> { it.priority }
+                          .thenByDescending { if (it.dup) 1 else 0 }
+                          .thenByDescending { it.cost }
+                          .thenBy { it.slot }
+                  )
+                  return out
+              }
+
+              private fun copies(s: GameState, unit: String): Int =
+                  s.bench.count { it.unit == unit } + s.board.count { it.unit == unit }
+
+              private fun interestTier(gold: Int): Int {
+                  if (gold < cfg.interestStep) return 0
+                  val capped = min(gold, cfg.interestCap)
+                  return (capped / cfg.interestStep) * cfg.interestStep
+              }
+
+              private fun reserve(s: GameState): Int {
+                  val hp = s.hp
+                  if (hp != null && hp <= cfg.allInHp) return 0
+                  val base = interestTier(s.gold)
+                  if (hp != null && hp <= cfg.stabilizeHp) return min(base, cfg.rollMinReserve)
+                  return base
+              }
+
+              private fun canAfford(s: GameState, cost: Int, priority: Int): Boolean {
+                  if (s.gold < cost) return false
+                  val after = s.gold - cost
+                  val r = reserve(s)
+                  if (after >= r) return true
+                  return cfg.dipForPriority && priority >= 2 && after >= maxOf(0, r - cfg.interestStep)
+              }
+
+              private fun shouldRoll(s: GameState): Boolean {
+                  if (s.round < cfg.rollAfterRound) return false
+                  if (s.rollsThisRound >= cfg.maxRollsPerRound) return false
+                  if (s.gold < 2) return false
+
+                  val hp = s.hp
+                  val allIn = hp != null && hp <= cfg.allInHp
+                  if (!allIn && s.level < desiredLevel(s)) return false
+
+                  val r = when {
+                      allIn -> 0
+                      hp != null && hp <= cfg.stabilizeHp -> min(cfg.rollMinReserve, s.gold)
+                      else -> maxOf(interestTier(s.gold), cfg.rollMinReserve)
+                  }
+                  return s.gold - 2 >= r
+              }
+
+              private fun sellCandidate(s: GameState): BotAction.Sell? {
+                  val counts = HashMap<String, Int>()
+                  for (c in s.bench) c.unit?.let { counts[it] = (counts[it] ?: 0) + 1 }
+                  for (c in s.board) c.unit?.let { counts[it] = (counts[it] ?: 0) + 1 }
+
+                  var bestIdx = -1
+                  var bestP = Int.MAX_VALUE
+                  var bestCost = Int.MAX_VALUE
+                  for ((i, c) in s.bench.withIndex()) {
+                      if (!c.occupied) continue
+                      val u = c.unit ?: continue
+                      val p = meta.priority(u)
+                      val cnt = counts[u] ?: 0
+                      if (p >= 2) continue
+                      if (cnt >= 2) continue
+                      val cost = meta.cost(u)
+                      if (p < bestP || (p == bestP && cost < bestCost)) {
+                          bestP = p
+                          bestCost = cost
+                          bestIdx = i
+                      }
+                  }
+                  if (bestIdx < 0) return null
+                  return BotAction.Sell(Side.BENCH, bestIdx, s.bench[bestIdx].unit)
+              }
+
+              private fun boardCap(s: GameState): Int =
+                  if (cfg.boardCapFollowsLevel) s.level.coerceAtMost(s.board.size) else s.board.size
+
+              private fun benchScore(c: Cell): Int {
+                  val u = c.unit ?: return 5
+                  return meta.priority(u) * 100 + meta.cost(u) * 10
+              }
+
+              private fun placeAction(s: GameState): BotAction.Place? {
+                  val cap = boardCap(s)
+                  val occupied = s.board.count { it.occupied }
+                  if (occupied >= cap) return null
+
+                  val bench = s.bench.withIndex().filter { it.value.occupied }
+                  if (bench.isEmpty()) return null
+
+                  val chosen = bench.sortedWith(
+                      compareByDescending<IndexedValue<Cell>> { benchScore(it.value) }
+                          .thenBy { it.index }
+                  ).first()
+
+                  val role = chosen.value.unit?.let { meta.role(it) } ?: Role.UNKNOWN
+                  val cell = bestFreeCell(s, role) ?: return null
+                  return BotAction.Place(chosen.index, cell, chosen.value.unit)
+              }
+
+              private fun bestFreeCell(s: GameState, role: Role): Int? {
+                  val rows = cfg.boardRows
+                  val cols = cfg.boardCols
+                  var best = -1
+                  var bestScore = Double.MAX_VALUE
+                  for ((i, c) in s.board.withIndex()) {
+                      if (c.occupied) continue
+                      val row = i / cols
+                      val col = i % cols
+                      if (row >= rows) continue
+                      val sc = cellScore(role, row, col, rows, cols)
+                      if (sc < bestScore) {
+                          bestScore = sc
+                          best = i
+                      }
+                  }
+                  return if (best >= 0) best else null
+              }
+
+              private fun cellScore(role: Role, row: Int, col: Int, rows: Int, cols: Int): Double {
+                  val center = (cols - 1) / 2.0
+                  val dc = abs(col - center)
+                  val edge = min(col, cols - 1 - col)
+                  val fromBack = (rows - 1 - row).coerceAtLeast(0)
+                  return when (role) {
+                      Role.TANK -> row * 10.0 + dc
+                      Role.FIGHTER -> row * 8.0 + dc * 0.8
+                      Role.ASSASSIN -> abs(row - 1) * 5.0 + edge * 3.0
+                      Role.MAGE -> fromBack * 10.0 + dc
+                      Role.MARKSMAN -> fromBack * 10.0 + (if (edge == 0) 0.0 else 1.5 + dc * 0.2)
+                      Role.SUPPORT -> abs(row - (rows - 2)) * 10.0 + dc
+                      Role.UNKNOWN -> row * 8.0 + dc * 0.8
+                  }
+              }
+
+              private fun swapAction(s: GameState): BotAction.Place? {
+                  val cap = boardCap(s)
+                  if (s.board.count { it.occupied } < cap) return null
+
+                  val benchKnown = s.bench.withIndex().filter { it.value.occupied && it.value.unit != null }
+                  if (benchKnown.isEmpty()) return null
+                  val bestBench = benchKnown.maxByOrNull {
+                      meta.priority(it.value.unit!!) * 100 + meta.cost(it.value.unit!!)
+                  } ?: return null
+                  val bUnit = bestBench.value.unit!!
+                  val bPrio = meta.priority(bUnit)
+                  if (bPrio <= 0) return null
+
+                  val boardKnown = s.board.withIndex().filter { it.value.occupied && it.value.unit != null }
+                  if (boardKnown.isEmpty()) return null
+                  val worst = boardKnown.minByOrNull {
+                      meta.priority(it.value.unit!!) * 100 + meta.cost(it.value.unit!!)
+                  } ?: return null
+                  val wUnit = worst.value.unit!!
+                  if (bPrio <= meta.priority(wUnit) + 1) return null
+
+                  return BotAction.Place(bestBench.index, worst.index, bUnit)
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/BrainLoader.kt <<'EOF'
+          package com.colq.bot
+
+          import com.colq.bot.brain.*
+          import org.json.JSONObject
+
+          object BrainLoader {
+
+              fun load(cfg: Config): Pair<BrainConfig, Meta> {
+                  val s = cfg.strategy
+
+                  val xpMap = HashMap<Int, Int>()
+                  s.optJSONObject("xp_to_level")?.let { o ->
+                      val it = o.keys()
+                      while (it.hasNext()) {
+                          val k = it.next()
+                          val lvl = k.toIntOrNull() ?: continue
+                          xpMap[lvl] = o.optInt(k, 0)
+                      }
+                  }
+
+                  val curve = ArrayList<LevelRule>()
+                  s.optJSONArray("level_curve")?.let { a ->
+                      for (i in 0 until a.length()) {
+                          val e = a.optJSONArray(i) ?: continue
+                          if (e.length() >= 2) curve.add(LevelRule(e.optInt(0, 0), e.optInt(1, 2)))
+                      }
+                  }
+
+                  val priority = s.optJSONObject("priority") ?: JSONObject()
+                  val costs = s.optJSONObject("unit_costs") ?: JSONObject()
+                  val roles = s.optJSONObject("unit_roles") ?: JSONObject()
+                  val carry = LinkedHashSet<String>()
+                  val names = LinkedHashSet<String>()
+
+                  fun addKeys(o: JSONObject) {
+                      val it = o.keys()
+                      while (it.hasNext()) names.add(it.next())
+                  }
+                  addKeys(priority)
+                  addKeys(costs)
+                  addKeys(roles)
+
+                  s.optJSONArray("carry_units")?.let { a ->
+                      for (i in 0 until a.length()) {
+                          val n = a.optString(i, "")
+                          if (n.isNotBlank()) {
+                              carry.add(n)
+                              names.add(n)
+                          }
+                      }
+                  }
+
+                  val defaultCost = s.optInt("default_unit_cost", 3)
+                  val units = LinkedHashMap<String, UnitMeta>()
+                  for (n in names) {
+                      if (n.isBlank()) continue
+                      units[n] = UnitMeta(
+                          name = n,
+                          cost = costs.optInt(n, defaultCost),
+                          role = parseRole(roles.optString(n, "unknown")),
+                          priority = priority.optInt(n, if (n in carry) 3 else 0)
+                      )
+                  }
+
+                  val meta = Meta(
+                      units = units,
+                      defaultCost = defaultCost,
+                      defaultRole = Role.UNKNOWN,
+                      defaultPriority = 0
+                  )
+
+                  val board = cfg.regions.optJSONObject("board")
+                  val bc = BrainConfig(
+                      startingLevel = s.optInt("starting_level", 2),
+                      xpCost = s.optInt("xp_cost", 4),
+                      xpPerBuy = s.optInt("xp_per_buy", 4),
+                      xpPerRound = s.optInt("xp_per_round", 2),
+                      xpToLevel = if (xpMap.isEmpty()) BrainConfig().xpToLevel else xpMap,
+                      levelCurve = if (curve.isEmpty()) BrainConfig().levelCurve else curve,
+                      interestStep = s.optInt("interest_step", 10),
+                      interestCap = s.optInt("interest_cap", 50),
+                      buyXp = s.optBoolean("buy_xp", true),
+                      rollAfterRound = s.optInt("roll_after_round", 6),
+                      maxRollsPerRound = s.optInt("max_rolls_per_round", s.optInt("max_rolls_per_cycle", 8)),
+                      rollMinReserve = s.optInt("roll_reserve", 10),
+                      buyDuplicates = s.optBoolean("buy_duplicates", true),
+                      buyUnknown = s.optBoolean("buy_unknown", false),
+                      sellEnabled = s.optBoolean("sell_enabled", true),
+                      autoPlace = s.optBoolean("auto_place", true),
+                      autoSwap = s.optBoolean("auto_swap", false),
+                      boardCapFollowsLevel = s.optBoolean("board_cap_follows_level", true),
+                      boardRows = board?.optInt("rows", 4) ?: 4,
+                      boardCols = board?.optInt("cols", 7) ?: 7,
+                      allInHp = s.optInt("all_in_hp", 35),
+                      stabilizeHp = s.optInt("stabilize_hp", 55),
+                      dipForPriority = s.optBoolean("dip_for_priority", true)
+                  )
+                  return bc to meta
+              }
+
+              private fun parseRole(v: String): Role = when (v.trim().lowercase()) {
+                  "tank", "tanker", "support_tank" -> Role.TANK
+                  "fighter", "warrior" -> Role.FIGHTER
+                  "assassin" -> Role.ASSASSIN
+                  "mage", "magic" -> Role.MAGE
+                  "marksman", "adc", "shooter" -> Role.MARKSMAN
+                  "support", "sp" -> Role.SUPPORT
+                  else -> Role.UNKNOWN
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/BotAccessibilityService.kt <<'EOF'
+          package com.colq.bot
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Path
+          import android.os.Build
+          import android.provider.Settings
+          import android.view.Display
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import java.util.concurrent.CountDownLatch
+          import java.util.concurrent.TimeUnit
+          import java.util.concurrent.atomic.AtomicBoolean
+          import java.util.concurrent.atomic.AtomicReference
+
+          class BotAccessibilityService : AccessibilityService() {
+
+              companion object {
+                  @Volatile var instance: BotAccessibilityService? = null
+              }
+
+              private var lastOverlayTry = 0L
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+                  tryStartOverlay()
+              }
+
+              override fun onDestroy() {
+                  if (instance === this) instance = null
+                  super.onDestroy()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastOverlayTry > 1500) {
+                          lastOverlayTry = now
+                          tryStartOverlay()
+                      }
+                  }
+              }
+
+              override fun onInterrupt() {}
+
+              private fun tryStartOverlay() {
+                  if (OverlayService.instance == null && Settings.canDrawOverlays(this)) {
+                      runCatching { OverlayService.start(this) }
+                  }
+              }
+
+              fun captureScreen(timeoutMs: Long = 3000): Bitmap? {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+                  val latch = CountDownLatch(1)
+                  val ref = AtomicReference<Bitmap?>()
+                  try {
+                      takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                          override fun onSuccess(result: ScreenshotResult) {
+                              val hb = result.hardwareBuffer
+                              try {
+                                  val bmp = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                                  if (bmp != null) ref.set(bmp.copy(Bitmap.Config.ARGB_8888, false))
+                              } catch (_: Throwable) {
+                              } finally {
+                                  try { hb.close() } catch (_: Throwable) {}
+                                  latch.countDown()
+                              }
+                          }
+
+                          override fun onFailure(errorCode: Int) {
+                              latch.countDown()
+                          }
+                      })
+                  } catch (_: Throwable) {
+                      return null
+                  }
+                  try { latch.await(timeoutMs, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+                  return ref.get()
+              }
+
+              private fun dispatch(gesture: GestureDescription, timeoutMs: Long = 2000): Boolean {
+                  val latch = CountDownLatch(1)
+                  val ok = AtomicBoolean(false)
+                  val sent = dispatchGesture(gesture, object : GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {
+                          ok.set(true)
+                          latch.countDown()
+                      }
+
+                      override fun onCancelled(gestureDescription: GestureDescription?) {
+                          latch.countDown()
+                      }
+                  }, null)
+                  if (!sent) return false
+                  try { latch.await(timeoutMs, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+                  return ok.get()
+              }
+
+              fun tap(x: Float, y: Float): Boolean {
+                  val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val b = wm.maximumWindowMetrics.bounds
+                  val ex = if (x + 1f < b.right) x + 1f else x - 1f
+                  val ey = if (y + 1f < b.bottom) y + 1f else y - 1f
+                  val p = Path().apply { moveTo(x, y); lineTo(ex, ey) }
+                  val g = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(p, 0, 40))
+                      .build()
+                  return dispatch(g)
+              }
+
+              fun drag(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+                  val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+                  val g = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(p, 0, maxOf(120L, durationMs)))
+                      .build()
+                  return dispatch(g)
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/BotEngine.kt <<'EOF'
+          package com.colq.bot
+
+          import android.content.Context
+          import android.view.WindowManager
+          import com.colq.bot.brain.*
+          import kotlin.math.max
+          import kotlin.math.roundToInt
+
+          object Frames {
+              const val NORM_H = 1080
+
+              fun normalize(bmp: android.graphics.Bitmap): android.graphics.Bitmap {
+                  if (bmp.height == NORM_H) return bmp
+                  val nw = max(1, (bmp.width * (NORM_H.toFloat() / bmp.height)).roundToInt())
+                  val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, nw, NORM_H, true)
+                  if (scaled !== bmp) bmp.recycle()
+                  return scaled
+              }
+
+              fun gray(bmp: android.graphics.Bitmap): GrayFrame = Vision.bitmapToGray(bmp)
+          }
+
+          class BotEngine(private val ctx: Context, private val statusCb: (String) -> Unit) {
+
+              @Volatile var running = false
+                  private set
+
+              private var thread: Thread? = null
+              private var lastAction = ""
+
+              private class EngineState(
+                  var round: Int = 1,
+                  var level: Int = 2,
+                  var xp: Int = 0,
+                  var rollsThisRound: Int = 0,
+                  var lastPhase: String? = null
+              )
+
+              fun start() {
+                  if (running) return
+                  running = true
+                  thread = Thread({ runLoop() }, "colq-engine").also { it.start() }
+              }
+
+              fun stop() {
+                  running = false
+                  thread?.interrupt()
+                  thread = null
+              }
+
+              private fun status(text: String) = statusCb(text)
+
+              private fun runLoop() {
+                  val st = EngineState()
+                  try {
+                      val root = Store.loadRoot(ctx)
+                      val cfg = Config(root)
+                      val game = Game(cfg, Store.templatesDir(ctx))
+
+                      if (game.shopRects.isEmpty() || game.benchRects.isEmpty() || game.boardCenters.isEmpty()) {
+                          status("Chưa hiệu chỉnh (CAL → LAYOUT). Dừng.")
+                          return
+                      }
+                      if (game.unitCount == 0) status("Chưa có template tướng (CAL → UNITS).")
+
+                      val (rawCfg, meta) = BrainLoader.load(cfg)
+                      val bcfg = rawCfg.copy(
+                          sellEnabled = rawCfg.sellEnabled && game.sellPt != null,
+                          buyXp = rawCfg.buyXp && game.buyXpPt != null,
+                          maxRollsPerRound = if (game.rollPt == null) 0 else rawCfg.maxRollsPerRound
+                      )
+                      val brain = Brain(bcfg, meta)
+                      st.level = bcfg.startingLevel
+
+                      val pollMs = (cfg.capture.optDouble("poll_interval", 0.30) * 1000).toLong().coerceAtLeast(150)
+                      val maxMin = cfg.runtime.optDouble("max_minutes", 0.0)
+                      val startedAt = System.currentTimeMillis()
+
+                      status("Đang chạy...")
+                      while (running) {
+                          if (maxMin > 0 && (System.currentTimeMillis() - startedAt) > maxMin * 60_000) {
+                              status("Hết thời gian, dừng")
+                              break
+                          }
+                          try {
+                              tick(cfg, game, brain, bcfg, st)
+                          } catch (e: InterruptedException) {
+                              break
+                          } catch (e: Exception) {
+                              status("Lỗi: ${e.message}")
+                              Thread.sleep(700)
+                          }
+                          Thread.sleep(pollMs)
+                      }
+                  } finally {
+                      running = false
+                      status("Đã dừng")
+                  }
+              }
+
+              private fun tick(
+                  cfg: Config,
+                  game: Game,
+                  brain: Brain,
+                  bcfg: BrainConfig,
+                  st: EngineState
+              ) {
+                  val maxActions = cfg.strategy.optInt("actions_per_tick", 3).coerceIn(1, 6)
+                  var done = 0
+
+                  while (running && done < maxActions) {
+                      val gray = captureGray() ?: run {
+                          status("Không chụp được màn hình")
+                          return
+                      }
+                      val snap = game.analyze(gray, true)
+
+                      if (snap.phase == "prep" && st.lastPhase == "combat") {
+                          st.round += 1
+                          st.rollsThisRound = 0
+                          val (nl, nx) = brain.addXp(st.level, st.xp, bcfg.xpPerRound)
+                          st.level = nl
+                          st.xp = nx
+                      }
+                      if (snap.phase == "prep" || snap.phase == "combat") {
+                          st.lastPhase = snap.phase
+                      }
+
+                      if (snap.phase != "prep") {
+                          status(statusLine(st, snap, lastAction))
+                          return
+                      }
+
+                      if (cfg.strategy.optBoolean("auto_pick_orbs", false)) {
+                          val orb = game.findOrb(gray)
+                          if (orb != null) {
+                              BotAccessibilityService.instance?.let { svc ->
+                                  val p = toDevice(svc, orb.cx, orb.cy)
+                                  svc.tap(p.first, p.second)
+                                  Thread.sleep(280)
+                              }
+                              lastAction = "nhặt orb"
+                              done++
+                              continue
+                          }
+                      }
+
+                      val action = brain.nextAction(buildState(snap, st))
+                      if (action == null) {
+                          status(statusLine(st, snap, lastAction))
+                          return
+                      }
+
+                      try {
+                          execute(game, brain, st, action)
+                      } catch (e: InterruptedException) {
+                          throw e
+                      } catch (e: Exception) {
+                          status("Lỗi thao tác: ${e.message}")
+                          return
+                      }
+
+                      lastAction = describe(action)
+                      status(statusLine(st, snap, lastAction))
+                      done++
+                  }
+              }
+
+              private fun buildState(snap: Snapshot, st: EngineState): GameState {
+                  val shop = snap.shop.map { it.unit }
+                  val bench = snap.benchOccupied.mapIndexed { i, occ ->
+                      Cell(snap.benchUnit.getOrNull(i), occ)
+                  }
+                  val board = snap.boardOccupied.mapIndexed { i, occ ->
+                      Cell(snap.boardUnit.getOrNull(i), occ)
+                  }
+                  return GameState(
+                      round = st.round,
+                      level = st.level,
+                      xp = st.xp,
+                      gold = snap.gold ?: 0,
+                      hp = snap.hp,
+                      shop = shop,
+                      bench = bench,
+                      board = board,
+                      rollsThisRound = st.rollsThisRound
+                  )
+              }
+
+              private fun execute(game: Game, brain: Brain, st: EngineState, a: BotAction) {
+                  val svc = BotAccessibilityService.instance ?: return
+                  when (a) {
+                      is BotAction.Buy -> {
+                          val r = game.shopRects.getOrNull(a.slot) ?: return
+                          val p = toDevice(svc, r.centerX(), r.centerY())
+                          svc.tap(p.first, p.second)
+                          Thread.sleep(320)
+                      }
+                      is BotAction.Sell -> {
+                          val sp = game.sellPt ?: return
+                          val src = when (a.side) {
+                              Side.BENCH -> game.benchRects.getOrNull(a.index)?.let { it.centerX() to it.centerY() }
+                              Side.BOARD -> game.boardCenters.getOrNull(a.index)?.let { it.x to it.y }
+                          } ?: return
+                          val s = toDevice(svc, src.first, src.second)
+                          val t = toDevice(svc, sp.x, sp.y)
+                          svc.drag(s.first, s.second, t.first, t.second, 550)
+                          Thread.sleep(420)
+                      }
+                      BotAction.BuyXp -> {
+                          val pt = game.buyXpPt ?: return
+                          val p = toDevice(svc, pt.x, pt.y)
+                          svc.tap(p.first, p.second)
+                          Thread.sleep(300)
+                          val (nl, nx) = brain.addXp(st.level, st.xp, brain.cfg.xpPerBuy)
+                          st.level = nl
+                          st.xp = nx
+                      }
+                      BotAction.Roll -> {
+                          val pt = game.rollPt ?: return
+                          val p = toDevice(svc, pt.x, pt.y)
+                          svc.tap(p.first, p.second)
+                          Thread.sleep(500)
+                          st.rollsThisRound += 1
+                      }
+                      is BotAction.Place -> {
+                          val src = game.benchRects.getOrNull(a.benchIndex)?.let { it.centerX() to it.centerY() } ?: return
+                          val dst = game.boardCenters.getOrNull(a.cellIndex) ?: return
+                          val s = toDevice(svc, src.first, src.second)
+                          val d = toDevice(svc, dst.x, dst.y)
+                          svc.drag(s.first, s.second, d.first, d.second, 500)
+                          Thread.sleep(280)
+                      }
+                  }
+              }
+
+              private fun describe(a: BotAction): String = when (a) {
+                  is BotAction.Buy -> "mua ${a.unit}"
+                  is BotAction.Sell -> "bán ${a.unit ?: "?"}"
+                  BotAction.BuyXp -> "mua XP"
+                  BotAction.Roll -> "roll"
+                  is BotAction.Place -> "xếp ${a.unit ?: "?"}"
+              }
+
+              private fun statusLine(st: EngineState, snap: Snapshot, act: String): String {
+                  val shop = snap.shop.filter { it.unit != null }.joinToString(",") { "${it.unit}@${it.index + 1}" }
+                  val b = snap.benchOccupied.count { it }
+                  val bd = snap.boardOccupied.count { it }
+                  val a = if (act.isEmpty()) "" else " | $act"
+                  return "V${st.round} L${st.level} ${snap.phase} vàng=${snap.gold ?: "?"} máu=${snap.hp ?: "?"} shop[$shop] bench=$b board=$bd$a"
+              }
+
+              private fun captureGray(): GrayFrame? {
+                  val svc = BotAccessibilityService.instance ?: return null
+                  val overlay = OverlayService.instance
+                  overlay?.setPanelVisible(false)
+                  try {
+                      if (overlay != null) Thread.sleep(70)
+                      val raw = svc.captureScreen() ?: return null
+                      val norm = Frames.normalize(raw)
+                      val g = Frames.gray(norm)
+                      norm.recycle()
+                      return g
+                  } finally {
+                      overlay?.setPanelVisible(true)
+                  }
+              }
+
+              private fun toDevice(svc: BotAccessibilityService, x: Float, y: Float): Pair<Float, Float> {
+                  val wm = svc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val b = wm.maximumWindowMetrics.bounds
+                  val f = b.height() / Frames.NORM_H.toFloat()
+                  return x * f to y * f
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/OverlayService.kt <<'EOF'
+          package com.colq.bot
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.util.concurrent.CountDownLatch
+          import java.util.concurrent.TimeUnit
+
+          class OverlayService : Service() {
+
+              companion object {
+                  @Volatile var instance: OverlayService? = null
+                  private const val CHANNEL = "colq_bot"
+
+                  fun start(ctx: Context) {
+                      runCatching { ctx.startForegroundService(Intent(ctx, OverlayService::class.java)) }
+                  }
+              }
+
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var wm: WindowManager
+              private var panel: View? = null
+              private var statusTv: TextView? = null
+              private var autoBtn: Button? = null
+              private var engine: BotEngine? = null
+              private var calibrator: Calibrator? = null
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  instance = this
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  createChannel()
+                  startForeground(1, buildNotification())
+                  tryAddPanel()
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  tryAddPanel()
+                  return START_STICKY
+              }
+
+              override fun onDestroy() {
+                  engine?.stop()
+                  calibrator?.abort()
+                  panel?.let { runCatching { wm.removeView(it) } }
+                  panel = null
+                  if (instance === this) instance = null
+                  super.onDestroy()
+              }
+
+              private fun createChannel() {
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  nm.createNotificationChannel(NotificationChannel(CHANNEL, "CoLQ Bot", NotificationManager.IMPORTANCE_LOW))
+              }
+
+              private fun buildNotification(): Notification =
+                  Notification.Builder(this, CHANNEL)
+                      .setContentTitle("CoLQ Bot")
+                      .setContentText("Bảng điều khiển đang chạy")
+                      .setSmallIcon(android.R.drawable.ic_menu_manage)
+                      .build()
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun tryAddPanel() {
+                  if (panel != null) return
+                  if (!Settings.canDrawOverlays(this)) return
+                  panel = buildPanel()
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = dp(12)
+                      y = dp(160)
+                  }
+                  runCatching { wm.addView(panel, lp) }
+              }
+
+              private fun smallButton(label: String, onClick: () -> Unit): Button =
+                  Button(this).apply {
+                      text = label
+                      textSize = 10f
+                      isAllCaps = false
+                      minimumWidth = 0
+                      minimumHeight = dp(32)
+                      setPadding(dp(6), 0, dp(6), 0)
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun buildPanel(): View {
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(8), dp(8), dp(8), dp(8))
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(10).toFloat()
+                          setColor(0xCC14181C.toInt())
+                          setStroke(dp(1), 0xFF3A4A5A.toInt())
+                      }
+                  }
+                  val title = TextView(this).apply {
+                      text = "CoLQ Bot"
+                      setTextColor(Color.WHITE)
+                      textSize = 12f
+                  }
+                  statusTv = TextView(this).apply {
+                      text = "Sẵn sàng"
+                      setTextColor(0xFFB0C4D8.toInt())
+                      textSize = 10f
+                      maxLines = 6
+                      layoutParams = LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT)
+                  }
+                  autoBtn = smallButton("AUTO") { toggleAuto() }
+
+                  val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  row1.addView(autoBtn)
+                  row1.addView(smallButton("CHECK") { openCal("check") })
+
+                  val calRow1 = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      visibility = View.GONE
+                  }
+                  calRow1.addView(smallButton("LAYOUT") { openCal("layout") })
+                  calRow1.addView(smallButton("UNITS") { openCal("units") })
+
+                  val calRow2 = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      visibility = View.GONE
+                  }
+                  calRow2.addView(smallButton("PREP") { openCal("prep") })
+                  calRow2.addView(smallButton("COMBAT") { openCal("combat") })
+                  calRow2.addView(smallButton("EMPTY") { openCal("empty") })
+
+                  val calRow3 = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      visibility = View.GONE
+                  }
+                  calRow3.addView(smallButton("HP") { openCal("hp") })
+                  calRow3.addView(smallButton("SELL") { openCal("sell") })
+
+                  val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  row2.addView(smallButton("CAL") {
+                      val vis = if (calRow1.visibility == View.GONE) View.VISIBLE else View.GONE
+                      calRow1.visibility = vis
+                      calRow2.visibility = vis
+                      calRow3.visibility = vis
+                  })
+                  row2.addView(smallButton("STOP") { stopSelf() })
+
+                  col.addView(title)
+                  col.addView(statusTv)
+                  col.addView(row1)
+                  col.addView(row2)
+                  col.addView(calRow1)
+                  col.addView(calRow2)
+                  col.addView(calRow3)
+                  return col
+              }
+
+              fun setPanelVisible(v: Boolean) {
+                  val p = panel ?: return
+                  val target = if (v) View.VISIBLE else View.INVISIBLE
+                  if (Looper.myLooper() == Looper.getMainLooper()) {
+                      p.visibility = target
+                      return
+                  }
+                  val latch = CountDownLatch(1)
+                  handler.post { p.visibility = target; latch.countDown() }
+                  try { latch.await(500, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+              }
+
+              private fun toggleAuto() {
+                  if (BotAccessibilityService.instance == null) {
+                      toast("Hãy bật Accessibility cho CoLQ Bot trước")
+                      return
+                  }
+                  val e = engine
+                  if (e != null && e.running) {
+                      e.stop()
+                      engine = null
+                      autoBtn?.text = "AUTO"
+                  } else {
+                      val ne = BotEngine(applicationContext) { text -> handler.post { statusTv?.text = text } }
+                      engine = ne
+                      autoBtn?.text = "DỪNG"
+                      ne.start()
+                  }
+              }
+
+              private fun openCal(action: String) {
+                  if (BotAccessibilityService.instance == null) {
+                      toast("Hãy bật Accessibility trước")
+                      return
+                  }
+                  val e = engine
+                  if (e != null && e.running) {
+                      toast("Dừng AUTO trước khi hiệu chỉnh")
+                      return
+                  }
+                  if (calibrator == null) {
+                      calibrator = Calibrator(this) {
+                          calibrator = null
+                          setPanelVisible(true)
+                      }
+                  }
+                  setPanelVisible(false)
+                  when (action) {
+                      "layout" -> calibrator?.startLayout()
+                      "units" -> calibrator?.startUnits()
+                      "prep" -> calibrator?.startPhase("prep")
+                      "combat" -> calibrator?.startPhase("combat")
+                      "empty" -> calibrator?.startEmpty()
+                      "check" -> calibrator?.startCheck()
+                      "hp" -> calibrator?.startHp()
+                      "sell" -> calibrator?.startSell()
+                  }
+              }
+
+              private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/PickView.kt <<'EOF'
+          package com.colq.bot
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.PointF
+          import android.graphics.RectF
+          import android.view.MotionEvent
+          import android.view.View
+          import kotlin.math.hypot
+
+          class PickView(ctx: Context) : View(ctx) {
+
+              enum class Mode { RECT, POINT, TAP, NONE }
+
+              data class Guide(val rect: RectF, val color: Int)
+
+              sealed class Pick {
+                  data class Rect(val r: RectF) : Pick()
+                  data class Point(val p: PointF) : Pick()
+              }
+
+              var bmp: Bitmap? = null
+              var mode: Mode = Mode.RECT
+              var guides: List<Guide> = emptyList()
+              var onPick: ((Pick) -> Unit)? = null
+
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var down: PointF? = null
+              private var cur: PointF? = null
+              private var downScreen: PointF? = null
+              private var dragging = false
+
+              private fun trans(): FloatArray {
+                  val b = bmp ?: return floatArrayOf(1f, 0f, 0f)
+                  val s = minOf(width.toFloat() / b.width, height.toFloat() / b.height)
+                  return floatArrayOf(s, (width - b.width * s) / 2f, (height - b.height * s) / 2f)
+              }
+
+              private fun toBmp(x: Float, y: Float): PointF {
+                  val b = bmp ?: return PointF(x, y)
+                  val t = trans()
+                  return PointF(
+                      ((x - t[1]) / t[0]).coerceIn(0f, b.width - 1f),
+                      ((y - t[2]) / t[0]).coerceIn(0f, b.height - 1f)
+                  )
+              }
+
+              private fun mapRect(r: RectF): RectF {
+                  val t = trans()
+                  return RectF(t[1] + r.left * t[0], t[2] + r.top * t[0], t[1] + r.right * t[0], t[2] + r.bottom * t[0])
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  canvas.drawColor(Color.BLACK)
+                  val b = bmp ?: return
+                  val t = trans()
+                  val dst = RectF(t[1], t[2], t[1] + b.width * t[0], t[2] + b.height * t[0])
+                  paint.style = Paint.Style.FILL
+                  paint.color = Color.WHITE
+                  canvas.drawBitmap(b, null, dst, paint)
+
+                  paint.style = Paint.Style.STROKE
+                  paint.strokeWidth = 3f
+                  for (g in guides) {
+                      paint.color = g.color
+                      canvas.drawRect(mapRect(g.rect), paint)
+                  }
+
+                  val d = down
+                  val c = cur
+                  if (mode == Mode.RECT && dragging && d != null && c != null) {
+                      val r = RectF(minOf(d.x, c.x), minOf(d.y, c.y), maxOf(d.x, c.x), maxOf(d.y, c.y))
+                      paint.color = 0xFF00E676.toInt()
+                      canvas.drawRect(mapRect(r), paint)
+                  }
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  if (mode == Mode.NONE || bmp == null) return false
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          down = toBmp(e.x, e.y)
+                          cur = down
+                          downScreen = PointF(e.x, e.y)
+                          dragging = false
+                          invalidate()
+                          return true
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          cur = toBmp(e.x, e.y)
+                          val ds = downScreen
+                          if (ds != null && hypot((e.x - ds.x).toDouble(), (e.y - ds.y).toDouble()) > dp(10)) dragging = true
+                          invalidate()
+                          return true
+                      }
+                      MotionEvent.ACTION_UP -> {
+                          val d = down
+                          val c = cur
+                          down = null
+                          cur = null
+                          invalidate()
+                          if (d != null && c != null) {
+                              if (mode == Mode.RECT) {
+                                  if (dragging) {
+                                      val r = RectF(minOf(d.x, c.x), minOf(d.y, c.y), maxOf(d.x, c.x), maxOf(d.y, c.y))
+                                      if (r.width() >= 3f && r.height() >= 3f) onPick?.invoke(Pick.Rect(r))
+                                  }
+                              } else {
+                                  onPick?.invoke(Pick.Point(d))
+                              }
+                          }
+                          return true
+                      }
+                  }
+                  return super.onTouchEvent(e)
+              }
+
+              private fun dp(v: Int): Float = v * resources.displayMetrics.density
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/Calibrator.kt <<'EOF'
+          package com.colq.bot
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.ColorDrawable
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+
+          class Calibrator(private val ctx: Context, private val onClosed: () -> Unit) {
+
+              private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+              private val main = Handler(Looper.getMainLooper())
+              private var rootView: FrameLayout? = null
+              private var frozen: Bitmap? = null
+              private var inputView: View? = null
+              private var root: JSONObject = JSONObject()
+              private var closed = false
+
+              fun abort() = finish()
+
+              private fun finish() {
+                  if (closed) return
+                  closed = true
+                  closeScaffold()
+                  try { frozen?.recycle() } catch (_: Throwable) {}
+                  frozen = null
+                  onClosed()
+              }
+
+              private fun toast(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show()
+              private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+              private fun fullParams(): WindowManager.LayoutParams = WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                  PixelFormat.TRANSLUCENT
+              )
+
+              private fun closeScaffold() {
+                  rootView?.let { runCatching { wm.removeView(it) } }
+                  rootView = null
+                  closeInput()
+              }
+
+              private fun closeInput() {
+                  inputView?.let { runCatching { wm.removeView(it) } }
+                  inputView = null
+              }
+
+              private fun capture(after: (Bitmap) -> Unit) {
+                  val svc = BotAccessibilityService.instance
+                  if (svc == null) {
+                      toast("Chưa bật Accessibility")
+                      finish()
+                      return
+                  }
+                  Thread {
+                      Thread.sleep(140)
+                      val raw = svc.captureScreen()
+                      val norm = raw?.let { Frames.normalize(it) }
+                      main.post {
+                          if (closed) {
+                              norm?.recycle()
+                              return@post
+                          }
+                          if (norm == null) {
+                              toast("Không chụp được màn hình")
+                              finish()
+                          } else {
+                              frozen = norm
+                              after(norm)
+                          }
+                      }
+                  }.start()
+              }
+
+              private fun btn(label: String, onClick: () -> Unit): Button =
+                  Button(ctx).apply {
+                      text = label
+                      textSize = 12f
+                      isAllCaps = false
+                      minimumWidth = 0
+                      minimumHeight = dp(32)
+                      setPadding(dp(8), 0, dp(8), 0)
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun showPick(
+                  prompt: String,
+                  mode: PickView.Mode,
+                  guides: List<PickView.Guide> = emptyList(),
+                  cancelLabel: String = "HUỶ",
+                  onPick: (PickView.Pick) -> Unit
+              ) {
+                  closeScaffold()
+                  val frame = FrameLayout(ctx)
+                  val pick = PickView(ctx).apply {
+                      bmp = frozen
+                      this.mode = mode
+                      this.guides = guides
+                  }
+                  frame.addView(
+                      pick,
+                      FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                  )
+                  pick.onPick = { p ->
+                      closeScaffold()
+                      onPick(p)
+                  }
+
+                  val bar = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      background = ColorDrawable(0xE0000000.toInt())
+                  }
+                  val tv = TextView(ctx).apply {
+                      text = prompt
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                  }
+                  val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                  row.addView(btn(cancelLabel) { finish() })
+                  bar.addView(tv)
+                  bar.addView(row)
+                  frame.addView(
+                      bar,
+                      FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP
+                      )
+                  )
+
+                  wm.addView(frame, fullParams())
+                  rootView = frame
+              }
+
+              private fun promptText(title: String, initial: String, numeric: Boolean = false, onDone: (String) -> Unit) {
+                  closeInput()
+                  val col = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(12).toFloat()
+                          setColor(0xF014181C.toInt())
+                          setStroke(dp(1), 0xFF3A4A5A.toInt())
+                      }
+                  }
+                  val tv = TextView(ctx).apply { text = title; setTextColor(Color.WHITE); textSize = 14f }
+                  val et = EditText(ctx).apply {
+                      setText(initial)
+                      setTextColor(Color.WHITE)
+                      if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+                      minWidth = dp(180)
+                  }
+                  col.addView(tv)
+                  col.addView(et)
+                  col.addView(btn("OK") {
+                      val v = et.text.toString().trim()
+                      closeInput()
+                      onDone(v)
+                  })
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.CENTER
+                      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                          WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                  }
+                  wm.addView(col, lp)
+                  inputView = col
+                  et.requestFocus()
+                  et.post {
+                      val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                      imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                  }
+              }
+
+              private fun cropBitmap(bmp: Bitmap, r: android.graphics.RectF): Bitmap? {
+                  val x = r.left.toInt().coerceIn(0, bmp.width - 1)
+                  val y = r.top.toInt().coerceIn(0, bmp.height - 1)
+                  val w = r.width().toInt().coerceAtLeast(1).coerceAtMost(bmp.width - x)
+                  val h = r.height().toInt().coerceAtLeast(1).coerceAtMost(bmp.height - y)
+                  return runCatching { Bitmap.createBitmap(bmp, x, y, w, h) }.getOrNull()
+              }
+
+              fun startLayout() {
+                  root = Store.loadRoot(ctx)
+                  capture { layoutGold() }
+              }
+
+              private fun save() = Store.saveRoot(ctx, root)
+              private fun curShop(): JSONObject = root.getJSONObject("regions").getJSONObject("shop")
+              private fun curBench(): JSONObject = root.getJSONObject("regions").getJSONObject("bench")
+              private fun curBoard(): JSONObject = root.getJSONObject("regions").getJSONObject("board")
+              private fun curButtons(): JSONObject = root.getJSONObject("regions").getJSONObject("buttons")
+
+              private fun layoutGold() = showPick(
+                  "1/6. Kéo khung bao khít CHỮ SỐ VÀNG (không gồm icon đồng xu)", PickView.Mode.RECT
+              ) { pick ->
+                  val r = (pick as PickView.Pick.Rect).r
+                  Config.putRect(root.getJSONObject("regions"), "gold", r)
+                  save()
+                  val fp = frozen
+                  if (fp == null) {
+                      finish()
+                      return@showPick
+                  }
+                  val segs = DigitOCR.segments(Vision.bitmapToGray(fp).sub(r))
+                  if (segs.isEmpty()) layoutShop() else labelDigits(segs, 0)
+              }
+
+              private fun labelDigits(segs: List<DigitOCR.Seg>, idx: Int) {
+                  if (idx >= segs.size) {
+                      layoutShop()
+                      return
+                  }
+                  closeScaffold()
+                  val frame = FrameLayout(ctx)
+                  val col = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      background = ColorDrawable(0xF0101418.toInt())
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                  }
+                  val tv = TextView(ctx).apply {
+                      text = "Gắn nhãn chữ số ${idx + 1}/${segs.size}"
+                      setTextColor(Color.WHITE)
+                      textSize = 15f
+                  }
+                  val glyph = segs[idx].gray
+                  val scale = (220f / glyph.h).toInt().coerceAtLeast(1)
+                  val iv = ImageView(ctx).apply {
+                      setImageBitmap(Bitmap.createScaledBitmap(glyph.toBitmap(), glyph.w * scale, glyph.h * scale, false))
+                      layoutParams = LinearLayout.LayoutParams(dp(160), dp(200))
+                      scaleType = ImageView.ScaleType.FIT_CENTER
+                  }
+                  col.addView(tv)
+                  col.addView(iv)
+                  for (rowDigits in listOf("0123456", "789")) {
+                      val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                      for (ch in rowDigits) {
+                          row.addView(btn(ch.toString()) {
+                              val dir = File(Store.templatesDir(ctx), "digits").apply { mkdirs() }
+                              val g = glyph.resize(DigitOCR.GW, DigitOCR.GH)
+                              FileOutputStream(File(dir, "$ch.png")).use { out ->
+                                  g.toBitmap().compress(Bitmap.CompressFormat.PNG, 100, out)
+                              }
+                              closeScaffold()
+                              labelDigits(segs, idx + 1)
+                          })
+                      }
+                      col.addView(row)
+                  }
+                  col.addView(btn("BỎ QUA") {
+                      closeScaffold()
+                      labelDigits(segs, idx + 1)
+                  })
+                  frame.addView(
+                      col,
+                      FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                  )
+                  wm.addView(frame, fullParams())
+                  rootView = frame
+              }
+
+              private fun layoutShop() = showPick(
+                  "2/6. Kéo khung bao TRỌN dải thẻ shop", PickView.Mode.RECT
+              ) { pick ->
+                  val r = (pick as PickView.Pick.Rect).r
+                  promptText("Số ô shop", curShop().optInt("count", 5).toString(), numeric = true) { s ->
+                      val n = s.toIntOrNull() ?: curShop().optInt("count", 5)
+                      Config.putRect(curShop(), "strip", r)
+                      curShop().put("count", n)
+                      save()
+                      layoutBench()
+                  }
+              }
+
+              private fun layoutBench() = showPick(
+                  "3/6. Kéo khung bao TRỌN hàng ghế chờ (bench)", PickView.Mode.RECT
+              ) { pick ->
+                  val r = (pick as PickView.Pick.Rect).r
+                  promptText("Số ô bench", curBench().optInt("count", 9).toString(), numeric = true) { s ->
+                      val n = s.toIntOrNull() ?: curBench().optInt("count", 9)
+                      Config.putRect(curBench(), "strip", r)
+                      curBench().put("count", n)
+                      save()
+                      layoutBoard()
+                  }
+              }
+
+              private fun layoutBoard() = showPick(
+                  "4/6. Kéo khung bao TOÀN BỘ sân đấu (board)", PickView.Mode.RECT
+              ) { pick ->
+                  val r = (pick as PickView.Pick.Rect).r
+                  promptText("Số hàng board", curBoard().optInt("rows", 4).toString(), numeric = true) { s1 ->
+                      val rows = s1.toIntOrNull() ?: 4
+                      promptText("Số cột board", curBoard().optInt("cols", 7).toString(), numeric = true) { s2 ->
+                          val cols = s2.toIntOrNull() ?: 7
+                          Config.putRect(curBoard(), "box", r)
+                          curBoard().put("rows", rows)
+                          curBoard().put("cols", cols)
+                          curBoard().put("hex", true)
+                          save()
+                          layoutRoll()
+                      }
+                  }
+              }
+
+              private fun layoutRoll() = showPick(
+                  "5/6. Chạm đúng tâm nút ROLL", PickView.Mode.POINT
+              ) { pick ->
+                  val p = (pick as PickView.Pick.Point).p
+                  Config.putPoint(curButtons(), "roll", p)
+                  save()
+                  layoutXp()
+              }
+
+              private fun layoutXp() = showPick(
+                  "6/6. Chạm đúng tâm nút MUA XP", PickView.Mode.POINT
+              ) { pick ->
+                  val p = (pick as PickView.Pick.Point).p
+                  Config.putPoint(curButtons(), "buy_xp", p)
+                  save()
+                  toast("Đã lưu cấu hình")
+                  finish()
+              }
+
+              fun startHp() {
+                  root = Store.loadRoot(ctx)
+                  capture {
+                      showPick("Kéo khung bao CHỮ SỐ MÁU (HP)", PickView.Mode.RECT) { pick ->
+                          val r = (pick as PickView.Pick.Rect).r
+                          Config.putRect(root.getJSONObject("regions"), "hp", r)
+                          save()
+                          toast("Đã lưu vùng HP")
+                          finish()
+                      }
+                  }
+              }
+
+              fun startSell() {
+                  root = Store.loadRoot(ctx)
+                  capture {
+                      showPick("Chạm đúng tâm vùng BÁN tướng", PickView.Mode.POINT) { pick ->
+                          val p = (pick as PickView.Pick.Point).p
+                          Config.putPoint(curButtons(), "sell", p)
+                          save()
+                          toast("Đã lưu điểm bán")
+                          finish()
+                      }
+                  }
+              }
+
+              fun startUnits() {
+                  root = Store.loadRoot(ctx)
+                  capture { unitsPick() }
+              }
+
+              private fun unitsPick() {
+                  val game = Game(Config(root), Store.templatesDir(ctx))
+                  val rects = game.shopRects
+                  if (rects.isEmpty()) {
+                      toast("Chưa có vùng shop — chạy LAYOUT trước")
+                      finish()
+                      return
+                  }
+                  val guides = rects.map { PickView.Guide(it, 0xFFFFA000.toInt()) }
+                  showPick(
+                      "Chạm vào thẻ shop để lưu mẫu tướng. Bấm HUỶ khi xong.",
+                      PickView.Mode.TAP, guides
+                  ) { pick ->
+                      val p = (pick as PickView.Pick.Point).p
+                      val r = rects.firstOrNull { it.contains(p.x, p.y) }
+                      if (r == null) {
+                          toast("Chạm vào trong ô shop")
+                          unitsPick()
+                          return@showPick
+                      }
+                      val fp = frozen
+                      if (fp == null) {
+                          finish()
+                          return@showPick
+                      }
+                      val sub = cropBitmap(fp, r)
+                      promptText("Tên tướng (vd lubu, nakroth)", "") { name ->
+                          val clean = name.lowercase().replace(" ", "_")
+                          if (clean.isNotEmpty() && sub != null) {
+                              val dir = File(Store.templatesDir(ctx), "units").apply { mkdirs() }
+                              FileOutputStream(File(dir, "$clean.png")).use { out ->
+                                  sub.compress(Bitmap.CompressFormat.PNG, 100, out)
+                              }
+                              toast("Đã lưu ${clean}.png")
+                          }
+                          unitsPick()
+                      }
+                  }
+              }
+
+              fun startPhase(which: String) {
+                  root = Store.loadRoot(ctx)
+                  capture {
+                      showPick(
+                          "Kéo khung quanh dấu hiệu CHỈ xuất hiện ở pha ${which.uppercase()} (đồng hồ/đèn báo)",
+                          PickView.Mode.RECT
+                      ) { pick ->
+                          val r = (pick as PickView.Pick.Rect).r
+                          val fp = frozen
+                          if (fp != null) {
+                              cropBitmap(fp, r)?.let { sub ->
+                                  val dir = File(Store.templatesDir(ctx), "phase").apply { mkdirs() }
+                                  FileOutputStream(File(dir, "$which.png")).use { out ->
+                                      sub.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                  }
+                                  toast("Đã lưu phase/$which.png")
+                              }
+                          }
+                          finish()
+                      }
+                  }
+              }
+
+              fun startEmpty() {
+                  root = Store.loadRoot(ctx)
+                  capture { fp ->
+                      val game = Game(Config(root), Store.templatesDir(ctx))
+                      val refs = File(Store.templatesDir(ctx), "refs").apply { mkdirs() }
+                      var count = 0
+                      game.benchRects.forEachIndexed { i, r ->
+                          cropBitmap(fp, r)?.let { b ->
+                              FileOutputStream(File(refs, "bench_$i.png")).use { out ->
+                                  b.compress(Bitmap.CompressFormat.PNG, 100, out)
+                              }
+                              count++
+                          }
+                      }
+                      game.boardCellRects.forEachIndexed { i, r ->
+                          cropBitmap(fp, r)?.let { b ->
+                              FileOutputStream(File(refs, "board_$i.png")).use { out ->
+                                  b.compress(Bitmap.CompressFormat.PNG, 100, out)
+                              }
+                              count++
+                          }
+                      }
+                      toast("Đã lưu $count mẫu ô trống")
+                      finish()
+                  }
+              }
+
+              fun startCheck() {
+                  root = Store.loadRoot(ctx)
+                  capture { fp ->
+                      val cfg = Config(root)
+                      val game = Game(cfg, Store.templatesDir(ctx))
+                      val g = Vision.bitmapToGray(fp)
+                      val snap = game.analyze(g, true)
+                      val guides = ArrayList<PickView.Guide>()
+                      game.benchRects.forEach { guides.add(PickView.Guide(it, 0xFF00E676.toInt())) }
+                      game.boardCellRects.forEach { guides.add(PickView.Guide(it, 0xFF40C4FF.toInt())) }
+                      game.shopRects.forEach { guides.add(PickView.Guide(it, 0xFFFFA000.toInt())) }
+                      game.goldRect?.let { guides.add(PickView.Guide(it, 0xFFFF4081.toInt())) }
+                      val shopTxt = snap.shop.filter { it.unit != null }
+                          .joinToString(", ") { "${it.index + 1}:${it.unit}(${String.format("%.2f", it.score)})" }
+                      val text = buildString {
+                          append("Pha: ${snap.phase}\n")
+                          append("Vàng: ${snap.gold ?: "—"}\n")
+                          append("Máu: ${snap.hp ?: "—"}\n")
+                          append("Shop: ${if (shopTxt.isEmpty()) "—" else shopTxt}\n")
+                          append("Bench: ${snap.benchOccupied.joinToString("") { if (it) "■" else "□" }}\n")
+                          append("Board: ${snap.boardOccupied.joinToString("") { if (it) "■" else "□" }}")
+                      }
+                      showPick(text, PickView.Mode.NONE, guides, cancelLabel = "ĐÓNG") { finish() }
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/MainActivity.kt <<'EOF'
+          package com.colq.bot
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.drawable.ColorDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private lateinit var statusTv: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  Store.dir(this)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) }
+                  }
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(24), dp(32), dp(24), dp(24))
+                      background = ColorDrawable(0xFF101418.toInt())
+                  }
+                  val title = TextView(this).apply {
+                      text = "CoLQ Bot — auto chơi Cờ Liên Quân"
+                      setTextColor(Color.WHITE)
+                      textSize = 20f
+                  }
+                  statusTv = TextView(this).apply {
+                      setTextColor(0xFFB0C4D8.toInt())
+                      textSize = 13f
+                      setPadding(0, dp(12), 0, dp(12))
+                  }
+                  col.addView(title)
+                  col.addView(statusTv)
+                  col.addView(btn("1) Bật Accessibility cho CoLQ Bot") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  })
+                  col.addView(btn("2) Cấp quyền 'Hiển thị trên ứng dụng khác'") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  })
+                  col.addView(btn("3) Mở bảng điều khiển nổi") {
+                      if (!isA11yEnabled()) {
+                          toast("Hãy bật Accessibility trước (bước 1)")
+                          return@btn
+                      }
+                      if (!Settings.canDrawOverlays(this)) {
+                          toast("Hãy cấp quyền overlay (bước 2)")
+                          return@btn
+                      }
+                      OverlayService.start(this)
+                      toast("Đã mở bảng nổi. Vào game rồi bấm AUTO.")
+                  })
+                  col.addView(btn("Hướng dẫn nhanh") {
+                      toast(
+                          "B1: bật Accessibility → B2: cấp overlay → B3: mở bảng → vào game → AUTO. " +
+                              "Lần đầu bấm CAL → LAYOUT/UNITS/PREP/COMBAT/EMPTY/HP/SELL để hiệu chỉnh."
+                      )
+                  })
+                  setContentView(col)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  val a11y = isA11yEnabled()
+                  val ov = Settings.canDrawOverlays(this)
+                  val svc = BotAccessibilityService.instance != null
+                  statusTv.text = buildString {
+                      append("Accessibility: ${if (a11y) "ĐÃ BẬT" else "chưa"}${if (svc) " (đang chạy)" else ""}\n")
+                      append("Overlay: ${if (ov) "ĐÃ CẤP" else "chưa"}\n")
+                      append("Android ${Build.VERSION.RELEASE} • API ${Build.VERSION.SDK_INT}")
+                  }
+              }
+
+              private fun isA11yEnabled(): Boolean {
+                  val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                      ?: return false
+                  val me = "$packageName/${BotAccessibilityService::class.java.name}"
+                  return enabled.split(':').any { it.equals(me, ignoreCase = true) }
+              }
+
+              private fun btn(label: String, onClick: () -> Unit): Button =
+                  Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+              private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+          }
+          EOF
+
+          cat > app/src/main/java/com/colq/bot/BootProvider.kt <<'EOF'
+          package com.colq.bot
+
+          import android.content.ContentProvider
+          import android.content.ContentValues
+          import android.database.Cursor
+          import android.net.Uri
+          import android.provider.Settings
+
+          class BootProvider : ContentProvider() {
+              override fun onCreate(): Boolean {
+                  val ctx = context ?: return true
+                  if (Settings.canDrawOverlays(ctx)) runCatching { OverlayService.start(ctx) }
+                  return true
+              }
+
+              override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
+              override fun getType(u: Uri): String? = null
+              override fun insert(u: Uri, v: ContentValues?): Uri? = null
+              override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = 0
+              override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<out String>?): Int = 0
+          }
+          EOF
+
+          cat > app/src/test/java/com/colq/bot/brain/BrainTest.kt <<'EOF'
+          package com.colq.bot.brain
+
+          import org.junit.Assert.*
+          import org.junit.Test
+          import java.util.Random
+
+          class BrainTest {
+
+              private val unitList = listOf(
+                  UnitMeta("lubu", 4, Role.TANK, 3),
+                  UnitMeta("nakroth", 3, Role.ASSASSIN, 3),
+                  UnitMeta("violet", 3, Role.MARKSMAN, 3),
+                  UnitMeta("grakk", 2, Role.TANK, 2),
+                  UnitMeta("aleister", 3, Role.MAGE, 2),
+                  UnitMeta("yorn", 2, Role.MARKSMAN, 2),
+                  UnitMeta("zill", 3, Role.ASSASSIN, 2),
+                  UnitMeta("toro", 2, Role.TANK, 1),
+                  UnitMeta("skud", 1, Role.FIGHTER, 1),
+                  UnitMeta("supportx", 2, Role.SUPPORT, 1)
+              )
+
+              private val meta = Meta(unitList.associateBy { it.name }, defaultCost = 2)
+
+              private val cfg = BrainConfig(
+                  startingLevel = 2,
+                  xpToLevel = mapOf(2 to 2, 3 to 6, 4 to 10, 5 to 20, 6 to 36, 7 to 48, 8 to 76),
+                  levelCurve = listOf(
+                      LevelRule(1, 3), LevelRule(3, 4), LevelRule(5, 5), LevelRule(8, 6),
+                      LevelRule(12, 7), LevelRule(16, 8), LevelRule(20, 9)
+                  ),
+                  rollAfterRound = 6,
+                  maxRollsPerRound = 8,
+                  rollMinReserve = 10,
+                  autoSwap = false,
+                  boardRows = 4,
+                  boardCols = 7
+              )
+
+              private val brain = Brain(cfg, meta)
+
+              private fun emptyBench() = MutableList(9) { Cell(null, false) }
+              private fun emptyBoard() = MutableList(28) { Cell(null, false) }
+
+              private fun benchWith(vararg names: String?): List<Cell> {
+                  val b = emptyBench()
+                  names.forEachIndexed { i, n -> if (n != null) b[i] = Cell(n, true) }
+                  return b
+              }
+
+              private fun state(
+                  round: Int = 1,
+                  level: Int = 2,
+                  gold: Int = 10,
+                  hp: Int? = 60,
+                  shop: List<String?> = List(5) { null },
+                  bench: List<Cell> = emptyBench(),
+                  board: List<Cell> = emptyBoard(),
+                  rolls: Int = 0
+              ) = GameState(round, level, 0, gold, hp, shop, bench, board, rolls)
+
+              @Test
+              fun buysHighPriorityEvenIfDippingOneInterestTier() {
+                  val s = state(
+                      round = 2, level = 2, gold = 30, hp = 80,
+                      shop = listOf(null, "lubu", null, null, null)
+                  )
+                  val a = brain.nextAction(s)
+                  assertTrue(a is BotAction.Buy)
+                  a as BotAction.Buy
+                  assertEquals(1, a.slot)
+                  assertEquals("lubu", a.unit)
+                  assertEquals(4, a.cost)
+              }
+
+              @Test
+              fun doesNotBuyLowPriorityBelowInterestFloor() {
+                  val s = state(
+                      round = 2, level = 2, gold = 30, hp = 80,
+                      shop = listOf("toro", null, null, null, null)
+                  )
+                  assertNull(brain.nextAction(s))
+              }
+
+              @Test
+              fun placesTankFrontCenter() {
+                  val s = state(round = 2, level = 3, gold = 10, hp = 80, bench = benchWith("lubu"))
+                  assertEquals(BotAction.Place(0, 3, "lubu"), brain.nextAction(s))
+              }
+
+              @Test
+              fun placesMarksmanBackCorner() {
+                  val s = state(round = 2, level = 3, gold = 10, hp = 80, bench = benchWith("violet"))
+                  assertEquals(BotAction.Place(0, 21, "violet"), brain.nextAction(s))
+              }
+
+              @Test
+              fun buysXpAndLevelsUp() {
+                  val s = state(round = 3, level = 2, gold = 16, hp = 80)
+                  assertEquals(BotAction.BuyXp, brain.nextAction(s))
+                  val (lvl, xp) = brain.addXp(2, 0, 4)
+                  assertEquals(3, lvl)
+                  assertEquals(2, xp)
+              }
+
+              @Test
+              fun rollsOnlyAboveInterestTier() {
+                  assertNull(brain.nextAction(state(round = 8, level = 6, gold = 50, hp = 80)))
+                  assertEquals(BotAction.Roll, brain.nextAction(state(round = 8, level = 6, gold = 52, hp = 80)))
+              }
+
+              @Test
+              fun sellsLowValueBenchWhenFullAndShopHasUpgrade() {
+                  val board = emptyBoard().also {
+                      it[0] = Cell("grakk", true)
+                      it[1] = Cell("yorn", true)
+                  }
+                  val bench = MutableList(9) { Cell(null, false) }
+                  for (i in 0 until 8) bench[i] = Cell("lubu", true)
+                  bench[8] = Cell("toro", true)
+
+                  val s = state(
+                      round = 8, level = 2, gold = 50, hp = 80,
+                      shop = listOf("violet", null, null, null, null),
+                      bench = bench, board = board
+                  )
+                  val a = brain.nextAction(s)
+                  assertTrue(a is BotAction.Sell)
+                  a as BotAction.Sell
+                  assertEquals(Side.BENCH, a.side)
+                  assertEquals(8, a.index)
+                  assertEquals("toro", a.unit)
+              }
+
+              @Test
+              fun swapsStrongerBenchUnitIntoWeakBoardSlot() {
+                  val b = Brain(cfg.copy(autoSwap = true), meta)
+                  val board = emptyBoard().also {
+                      it[0] = Cell("toro", true)
+                      it[1] = Cell("skud", true)
+                  }
+                  val s = state(
+                      round = 8, level = 2, gold = 50, hp = 80,
+                      bench = benchWith("lubu"), board = board
+                  )
+                  assertEquals(BotAction.Place(0, 1, "lubu"), b.nextAction(s))
+              }
+
+              @Test
+              fun fuzzSimulationNeverCrashesOrBreaksInvariants() {
+                  val games = (System.getProperty("colq.fuzz.games")
+                      ?: System.getenv("COLQ_FUZZ_GAMES")
+                      ?: "300").toIntOrNull() ?: 300
+                  val seed = (System.getProperty("colq.fuzz.seed")
+                      ?: System.getenv("COLQ_FUZZ_SEED"))?.toLongOrNull()
+                      ?: System.nanoTime()
+
+                  println("fuzz games=$games seed=$seed")
+
+                  val rnd = Random(seed)
+                  val names = unitList.map { it.name }
+                  val b = Brain(cfg.copy(autoSwap = true), meta)
+
+                  repeat(games) {
+                      var gold = 0
+                      var level = 2
+                      var xp = 0
+                      var hp = 100
+                      var round = 1
+                      val bench = MutableList(9) { Cell(null, false) }
+                      val board = MutableList(28) { Cell(null, false) }
+
+                      while (round <= 30) {
+                          val shop = MutableList<String?>(5) {
+                              if (rnd.nextInt(10) == 0) null else names[rnd.nextInt(names.size)]
+                          }
+                          var rolls = 0
+                          var steps = 0
+
+                          while (steps++ < 80) {
+                              val s = GameState(
+                                  round, level, xp, gold, hp,
+                                  shop.toList(), bench.toList(), board.toList(), rolls
+                              )
+                              val a = b.nextAction(s) ?: break
+
+                              when (a) {
+                                  is BotAction.Buy -> {
+                                      assertTrue(a.slot in 0 until 5)
+                                      assertEquals(shop[a.slot], a.unit)
+                                      assertTrue(gold >= a.cost)
+                                      val free = bench.indexOfFirst { !it.occupied }
+                                      assertTrue("bench full but buy emitted", free >= 0)
+                                      gold -= a.cost
+                                      shop[a.slot] = null
+                                      bench[free] = Cell(a.unit, true)
+                                  }
+                                  is BotAction.Sell -> {
+                                      assertEquals(Side.BENCH, a.side)
+                                      assertTrue(a.index in bench.indices)
+                                      assertTrue(bench[a.index].occupied)
+                                      bench[a.index].unit?.let { gold += meta.cost(it) }
+                                      bench[a.index] = Cell(null, false)
+                                  }
+                                  is BotAction.BuyXp -> {
+                                      assertTrue(gold >= cfg.xpCost)
+                                      gold -= cfg.xpCost
+                                      val res = b.addXp(level, xp, cfg.xpPerBuy)
+                                      level = res.first
+                                      xp = res.second
+                                      assertTrue(level <= b.maxLevel)
+                                  }
+                                  is BotAction.Roll -> {
+                                      assertTrue(gold >= 2)
+                                      assertTrue(rolls < cfg.maxRollsPerRound)
+                                      gold -= 2
+                                      rolls++
+                                      for (i in 0 until 5) {
+                                          shop[i] = if (rnd.nextInt(10) == 0) null
+                                          else names[rnd.nextInt(names.size)]
+                                      }
+                                  }
+                                  is BotAction.Place -> {
+                                      assertTrue(a.benchIndex in bench.indices)
+                                      assertTrue(bench[a.benchIndex].occupied)
+                                      assertTrue(a.cellIndex in board.indices)
+                                      if (!board[a.cellIndex].occupied) {
+                                          val occ = board.count { it.occupied }
+                                          assertTrue("board cap exceeded", occ < minOf(level, 28))
+                                      }
+                                      val tmp = bench[a.benchIndex]
+                                      bench[a.benchIndex] = board[a.cellIndex]
+                                      board[a.cellIndex] = tmp
+                                  }
+                              }
+                              assertTrue("negative gold", gold >= 0)
+                          }
+
+                          gold += 5 + minOf(5, gold / 10)
+                          val res = b.addXp(level, xp, cfg.xpPerRound)
+                          level = res.first
+                          xp = res.second
+                          hp = (hp - (4 + rnd.nextInt(12))).coerceAtLeast(1)
+                          round++
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Unit + fuzz tests (5000 simulated games)
+        env:
+          COLQ_FUZZ_GAMES: 5000
+        run: gradle :app:testDebugUnitTest --no-daemon
+
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Collect APK
+        run: cp app/build/outputs/apk/release/app-release.apk colq-bot.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: colq-bot-apk
+          path: colq-bot.apk
+
+      - name: Publish to Releases
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="v${{ github.run_number }}"
+          gh release create "$tag" colq-bot.apk --title "CoLQ Bot $tag" --notes "APK tự build từ workflow (test fuzz ${{ github.run_number }})."
